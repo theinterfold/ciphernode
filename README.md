@@ -7,6 +7,11 @@ the crates move back into `theinterfold/interfold` at the same paths.
 Start with the design decisions:
 [docs/architecture/node-v2-decisions.md](docs/architecture/node-v2-decisions.md).
 
+For a guided reading, see the [Ciphernode v2 book](docs/book/README.md). To explore the crates and
+protocol concepts visually, open [`docs/explorer/index.html`](docs/explorer/index.html) in a browser
+from your checkout. The map works without a server or build. After changing manifests or chapters,
+refresh its data with `python3 docs/explorer/generate.py`.
+
 ## Crates
 
 | Crate         | Path                       | Role                                                                                                 |

@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      name="description"
+      content="Explore Ciphernode v2's crates, protocol concepts, and the chapters that explain them."
+    />
+    <title>Architecture explorer · Ciphernode v2</title>
+    <link rel="icon" href="data:," />
+    <script>
+      // Pick the theme before the first paint: the reader's choice, otherwise the system's.
+      {
+        let chosen = null;
+        try {
+          chosen = localStorage.getItem("explorer-theme");
+        } catch {}
+        const dark = matchMedia("(prefers-color-scheme: dark)").matches;
+        document.documentElement.dataset.theme = chosen ?? (dark ? "dark" : "light");
+      }
+    </script>
+    <link rel="stylesheet" href="explorer.css" />
+    <script defer src="workspace.js"></script>
+    <script defer src="guide.js"></script>
+    <script defer src="book.js"></script>
+    <script defer src="markdown.js"></script>
+    <script defer src="explorer.js"></script>
+  </head>
+  <body>
+    <a class="skip" href="#item-title">Skip to selection</a>
+    <header class="masthead">
+      <div class="shell masthead-inner">
+        <div class="brand">
+          <strong>Cipher<span class="brand-node">node</span></strong
+          ><span class="version">v2</span>
+        </div>
+        <div class="masthead-tools">
+          <a class="book-home" href="#book/readme">
+            Read the book <span aria-hidden="true">→</span>
+          </a>
+          <div id="theme" class="theme" role="group" aria-label="Theme">
+            <button type="button" value="light">Light</button>
+            <button type="button" value="dark">Dark</button>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <main class="shell">
+      <div class="intro">
+        <div>
+          <h1>Architecture explorer</h1>
+          <p>Follow a dependency, explore a protocol concept, or read its chapter in the book.</p>
+        </div>
+        <nav class="modes" aria-label="View">
+          <a id="crate-mode" href="#crate/e3-engine">Crates</a>
+          <a id="concept-mode" href="#concept/dkg">Concepts</a>
+          <a id="book-mode" href="#book/readme">Book</a>
+        </nav>
+      </div>
+
+      <noscript
+        >This interactive map needs JavaScript. The book’s Appendix D lists the
+        dependencies.</noscript
+      >
+      <div class="layout">
+        <aside class="sidebar">
+          <div class="index-heading">
+            <label id="index-title" class="eyebrow" for="picker">Workspace crates</label>
+            <span id="index-count" class="count"></span>
+          </div>
+          <nav id="index" aria-labelledby="index-title"></nav>
+          <select id="picker"></select>
+        </aside>
+
+        <article class="selection" aria-labelledby="item-title">
+          <header class="item-header">
+            <div class="item-meta">
+              <span id="item-kind" class="eyebrow"></span>
+              <a id="source-link" class="source-link"></a>
+            </div>
+            <h2 id="item-title" tabindex="-1"></h2>
+            <p id="description"></p>
+          </header>
+
+          <div id="reader" class="reader md" hidden></div>
+
+          <figure id="map" class="diagram" aria-labelledby="map-title">
+            <div class="diagram-bar">
+              <h3 id="map-title"></h3>
+              <span id="link-count"></span>
+            </div>
+            <div id="plot" class="plot">
+              <svg class="wires" aria-hidden="true">
+                <defs>
+                  <marker
+                    id="arrow"
+                    markerUnits="userSpaceOnUse"
+                    markerWidth="7"
+                    markerHeight="8"
+                    refX="6"
+                    refY="4"
+                    orient="auto"
+                  >
+                    <path
+                      d="m1 1 5 3-5 3"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-linejoin="round"
+                    />
+                  </marker>
+                </defs>
+                <g id="connections"></g>
+              </svg>
+              <div class="lane">
+                <h4 id="incoming-label"></h4>
+                <div id="incoming" class="lane-items"></div>
+              </div>
+              <div class="lane">
+                <h4>Selected</h4>
+                <div class="lane-items"><div id="focus-node" class="map-node focal"></div></div>
+              </div>
+              <div class="lane">
+                <h4 id="outgoing-label"></h4>
+                <div id="outgoing" class="lane-items"></div>
+              </div>
+            </div>
+            <figcaption id="caption"></figcaption>
+          </figure>
+
+          <div id="context" class="context">
+            <section aria-labelledby="book-title">
+              <h3 id="book-title" class="eyebrow">From the book</h3>
+              <blockquote id="excerpt"></blockquote>
+              <a id="chapter-link" class="book-link"></a>
+            </section>
+            <section aria-labelledby="related-title">
+              <h3 id="related-title" class="eyebrow"></h3>
+              <div id="related" class="related"></div>
+            </section>
+          </div>
+
+          <details id="external">
+            <summary id="external-title"></summary>
+            <p>
+              Direct normal dependencies outside this workspace. See
+              <a id="appendix-link">Appendix D</a> for their roles.
+            </p>
+            <ul id="packages"></ul>
+          </details>
+        </article>
+      </div>
+    </main>
+  </body>
+</html>
