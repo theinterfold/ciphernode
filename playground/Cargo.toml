@@ -1,0 +1,20 @@
+[package]
+name = "e3-playground"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Watch and steer a simulated committee of v2 nodes in the browser"
+repository.workspace = true
+publish = false
+
+[dependencies]
+e3-committee = { workspace = true }
+e3-engine = { workspace = true }
+e3-protocol = { workspace = true, features = ["testing"] }
+e3-sim = { path = "../crates/testing/sim" }
+alloy-primitives = { workspace = true }
+bincode = { workspace = true }
+rand = { workspace = true }
+rand_chacha = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }

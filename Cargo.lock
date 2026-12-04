@@ -3603,6 +3603,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "e3-playground"
+version = "0.20.0-dev.3"
+dependencies = [
+ "alloy-primitives",
+ "bincode",
+ "e3-committee",
+ "e3-engine",
+ "e3-protocol",
+ "e3-sim",
+ "rand 0.9.5",
+ "rand_chacha 0.9.0",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "e3-polynomial"
 version = "0.20.0-dev.3"
 source = "git+https://github.com/theinterfold/interfold?rev=31cd408ea5131de7e700ae3438aecea9000b45bf#31cd408ea5131de7e700ae3438aecea9000b45bf"

@@ -1,0 +1,634 @@
+@font-face {
+  font-family: OpenMono;
+  src: url("fonts/openmono-regular-latin.woff2") format("woff2");
+  font-weight: 400;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: OpenMono;
+  src: url("fonts/openmono-bold-latin.woff2") format("woff2");
+  font-weight: 700;
+  font-display: swap;
+}
+
+/* The OpenCode wordmark font has just c, d, e, n, o and p. Other letters need OpenMono. */
+@font-face {
+  font-family: OpenCode;
+  src: url("fonts/opencode-wordmark.woff2") format("woff2");
+  font-weight: 400;
+  font-display: swap;
+  unicode-range: U+0063-0065, U+006E-0070;
+}
+
+/* Two themes, black on white and white on black. Code takes GitHub's syntax colors for each. */
+:root {
+  color-scheme: light;
+  --paper: #fff;
+  --ink: #000;
+  --code-tint: #eff1f3;
+  --tok-keyword: #cf222e;
+  --tok-type: #953800;
+  --tok-function: #8250df;
+  --tok-constant: #0550ae;
+  --tok-string: #0a3069;
+  --tok-comment: #6e7781;
+  font:
+    16px/1.5 OpenMono,
+    ui-monospace,
+    monospace;
+  color: var(--ink);
+  background: var(--paper);
+  accent-color: var(--ink);
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --paper: #000;
+  --ink: #fff;
+  --code-tint: #2c2f34;
+  --tok-keyword: #ff7b72;
+  --tok-type: #ffa657;
+  --tok-function: #d2a8ff;
+  --tok-constant: #79c0ff;
+  --tok-string: #a5d6ff;
+  --tok-comment: #8b949e;
+}
+::selection {
+  color: var(--paper);
+  background: var(--ink);
+}
+
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+}
+h1,
+h2,
+h3,
+h4,
+p,
+figure,
+blockquote {
+  margin: 0;
+}
+a {
+  color: inherit;
+  text-decoration: none;
+}
+a:focus-visible,
+button:focus-visible,
+summary:focus-visible,
+select:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 3px;
+}
+[hidden] {
+  display: none !important;
+}
+.shell {
+  width: min(100% - 72px, 1180px);
+  margin-inline: auto;
+}
+.skip {
+  position: absolute;
+  transform: translateY(-150%);
+}
+.skip:focus {
+  transform: none;
+  z-index: 3;
+  background: var(--paper);
+  padding: 8px;
+}
+.masthead {
+  border-bottom: 1px solid;
+}
+.masthead-inner,
+.brand,
+.intro,
+.modes,
+.index-heading,
+.item-meta,
+.diagram-bar {
+  display: flex;
+  align-items: center;
+}
+.masthead-inner {
+  min-height: 60px;
+  justify-content: space-between;
+}
+.brand {
+  gap: 10px;
+}
+.brand strong {
+  font-size: 20px;
+  line-height: 1;
+}
+.brand-node {
+  font-family: OpenCode, OpenMono, monospace;
+  font-weight: 400;
+}
+.version {
+  font-size: 12px;
+  border-left: 1px solid;
+  padding-left: 10px;
+}
+.masthead-tools {
+  display: flex;
+  align-items: center;
+  gap: 22px;
+}
+.theme {
+  display: flex;
+  border: 1px solid;
+}
+.theme button {
+  padding: 3px 10px;
+  border: 0;
+  font: inherit;
+  font-size: 12px;
+  color: inherit;
+  background: none;
+  cursor: pointer;
+}
+.theme button[aria-pressed="true"] {
+  color: var(--paper);
+  background: var(--ink);
+}
+.theme button[aria-pressed="false"]:hover {
+  text-decoration: underline;
+}
+.book-home,
+.source-link,
+.book-link {
+  font-size: 13px;
+  font-weight: 700;
+}
+.book-home:hover,
+.source-link:hover,
+.book-link:hover,
+#external a:hover {
+  text-decoration: underline;
+}
+.book-home span {
+  margin-left: 4px;
+}
+.intro {
+  justify-content: space-between;
+  gap: 24px;
+  padding: 40px 0 30px;
+  border-bottom: 1px solid;
+}
+h1 {
+  font-size: clamp(30px, 3.2vw, 44px);
+  font-weight: 700;
+  line-height: 1.15;
+}
+.intro p {
+  margin-top: 9px;
+  font-size: 15px;
+}
+.modes {
+  flex: none;
+  border: 1px solid;
+}
+.modes a {
+  padding: 6px 15px;
+  font-size: 13px;
+}
+.modes a[aria-current] {
+  color: var(--paper);
+  background: var(--ink);
+}
+.modes a:not([aria-current]):hover,
+.index-link:hover {
+  text-decoration: underline;
+}
+.layout {
+  display: grid;
+  grid-template-columns: 196px minmax(0, 1fr);
+  gap: 38px;
+  margin: 30px 0 48px;
+}
+.sidebar {
+  border-right: 1px solid;
+  padding-right: 22px;
+}
+.eyebrow,
+.lane h4 {
+  font-size: 10.5px;
+  line-height: 1.4;
+  font-weight: 700;
+  letter-spacing: 0.095em;
+  text-transform: uppercase;
+}
+.index-heading,
+.item-meta,
+.diagram-bar {
+  justify-content: space-between;
+  gap: 8px;
+}
+.index-heading {
+  min-height: 23px;
+  margin: 0 8px 14px;
+}
+.count,
+.index-number,
+#link-count {
+  font-size: 11px;
+}
+#index {
+  display: grid;
+  gap: 3px;
+}
+.index-link {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px;
+  font-size: 14px;
+}
+.index-link[aria-current] {
+  background: var(--ink);
+  color: var(--paper);
+}
+.index-link[aria-current]::after {
+  content: "→";
+  margin-left: auto;
+}
+#picker {
+  display: none;
+}
+.selection {
+  min-width: 0;
+}
+.item-meta {
+  min-height: 23px;
+}
+#item-title {
+  font-size: clamp(27px, 2.4vw, 34px);
+  font-weight: 700;
+  line-height: 1.2;
+  margin: 6px 0;
+}
+#item-title:focus {
+  outline: none;
+}
+#description {
+  font-size: 15px;
+  max-width: 80ch;
+}
+.diagram {
+  border-block: 1px solid;
+  margin: 21px 0 25px;
+  overflow: hidden;
+}
+.diagram-bar {
+  padding: 12px 0;
+}
+.diagram-bar h3 {
+  font-size: 14px;
+  font-weight: 700;
+}
+.plot {
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  align-items: stretch;
+  column-gap: clamp(20px, 5vw, 74px);
+  padding: 15px clamp(14px, 3vw, 48px) 25px;
+}
+.wires {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+#connections {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.25;
+}
+.lane {
+  display: grid;
+  grid-template-rows: auto 1fr;
+  min-width: 0;
+  z-index: 1;
+}
+.lane h4 {
+  text-align: center;
+  margin-bottom: 14px;
+  font-size: 10px;
+}
+.lane-items {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 10px;
+  min-height: 130px;
+}
+.map-node {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  width: 100%;
+  min-height: 48px;
+  padding: 7px 12px;
+  border: 1px solid var(--ink);
+  background: var(--paper);
+  overflow-wrap: anywhere;
+}
+a.map-node:hover .node-name,
+.related-link:hover {
+  text-decoration: underline;
+}
+.node-name {
+  font-size: 14px;
+  line-height: 1.3;
+  font-weight: 700;
+}
+.node-note {
+  font-size: 11px;
+  line-height: 1.35;
+}
+.focal {
+  min-height: 61px;
+  background: var(--ink);
+  color: var(--paper);
+}
+.empty {
+  text-align: center;
+  font-size: 12px;
+}
+figcaption {
+  padding: 9px 0;
+  font-size: 12px;
+}
+.context {
+  display: grid;
+  grid-template-columns: 1.45fr 1fr;
+  gap: 28px;
+}
+.context h3 {
+  margin-bottom: 10px;
+}
+blockquote {
+  padding-left: 14px;
+  border-left: 2px solid;
+  font-size: 15px;
+  line-height: 1.6;
+}
+.book-link {
+  display: inline-block;
+  margin: 9px 0 0 16px;
+}
+.related {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+}
+.related-link {
+  padding-block: 3px;
+  font-size: 13px;
+}
+.related-link::after {
+  content: " →";
+}
+#external {
+  border-top: 1px solid;
+  margin-top: 25px;
+  padding-top: 12px;
+  font-size: 13px;
+}
+summary {
+  cursor: pointer;
+}
+#external p {
+  margin-top: 10px;
+}
+#external a {
+  text-decoration: underline;
+}
+#packages {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px 16px;
+  padding: 0;
+  list-style: none;
+}
+.package {
+  font-size: 12px;
+}
+
+.index-number {
+  min-width: 2ch;
+}
+
+.reader {
+  margin-top: 21px;
+  padding-top: 26px;
+  border-top: 1px solid;
+}
+.md {
+  font-size: 15px;
+  line-height: 1.6;
+  overflow-wrap: break-word;
+}
+/* Zero-specificity resets, so the spacing rules below always win. */
+.md :where(ul, ol, pre, hr) {
+  margin: 0;
+}
+.md > * + *,
+.md blockquote > * + * {
+  margin-top: 14px;
+}
+.md li > * + *,
+.md li + li {
+  margin-top: 6px;
+}
+.md > h3 {
+  margin-top: 40px;
+}
+.md > h4 {
+  margin-top: 28px;
+}
+.md h3 {
+  font-size: 20px;
+  line-height: 1.3;
+}
+.md h4 {
+  font-size: 16px;
+}
+.md [data-section]:focus {
+  outline: none;
+}
+.md > :is(p, ul, ol, blockquote, h3, h4) {
+  max-width: 80ch;
+}
+.md ul,
+.md ol {
+  padding-left: 3ch;
+}
+.md hr {
+  border: 0;
+  border-top: 1px solid;
+}
+.md a {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.md code,
+.md pre {
+  font: inherit;
+}
+.md pre,
+.table-wrap {
+  overflow-x: auto;
+}
+/* Code is the one place with color: syntax colors, and a tint on inline code. */
+.md :not(pre) > code {
+  padding: 0.1em 0.3em;
+  background: var(--code-tint);
+}
+.md .tok-keyword {
+  color: var(--tok-keyword);
+}
+.md :is(.tok-type, .tok-lifetime) {
+  color: var(--tok-type);
+}
+.md :is(.tok-function, .tok-macro) {
+  color: var(--tok-function);
+}
+.md :is(.tok-constant, .tok-number, .tok-attribute) {
+  color: var(--tok-constant);
+}
+.md .tok-string {
+  color: var(--tok-string);
+}
+.md .tok-comment {
+  color: var(--tok-comment);
+  font-style: italic;
+}
+.md pre {
+  padding: 12px 14px;
+  border: 1px solid;
+  font-size: 13px;
+  line-height: 1.45;
+}
+.md table {
+  border-collapse: collapse;
+  font-size: 13px;
+  line-height: 1.45;
+}
+.md th,
+.md td {
+  padding: 7px 10px;
+  border: 1px solid;
+  text-align: left;
+  vertical-align: top;
+}
+
+@media (max-width: 900px) {
+  .shell {
+    width: calc(100% - 40px);
+  }
+  .layout {
+    grid-template-columns: 160px minmax(0, 1fr);
+    gap: 20px;
+  }
+  .sidebar {
+    padding-right: 12px;
+  }
+  .plot {
+    column-gap: 22px;
+    padding-inline: 16px;
+  }
+}
+
+@media (max-width: 720px) {
+  .intro {
+    flex-wrap: wrap;
+    gap: 16px;
+    padding: 26px 0 20px;
+  }
+  .layout {
+    display: block;
+    margin-top: 16px;
+  }
+  .sidebar {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 0 0 16px;
+    border: 0;
+    border-bottom: 1px solid;
+    margin-bottom: 18px;
+  }
+  .index-heading {
+    margin: 0;
+  }
+  #index {
+    display: none;
+  }
+  #picker {
+    display: block;
+    min-width: 0;
+    max-width: 58%;
+    margin-left: auto;
+    font: inherit;
+    font-size: 14px;
+    padding: 6px;
+    color: var(--ink);
+    background: var(--paper);
+    border: 1px solid;
+    border-radius: 0;
+  }
+}
+
+@media (max-width: 520px) {
+  .shell {
+    width: calc(100% - 28px);
+  }
+  .masthead-inner {
+    min-height: 48px;
+  }
+  .context {
+    grid-template-columns: 1fr;
+    gap: 20px;
+  }
+  .plot {
+    column-gap: 15px;
+    padding: 12px 8px 18px;
+  }
+  .lane-items {
+    gap: 8px;
+    min-height: 118px;
+  }
+  .lane h4 {
+    font-size: 9px;
+    letter-spacing: 0.045em;
+  }
+  .map-node {
+    padding: 6px;
+  }
+  .node-name {
+    font-size: 12px;
+  }
+  .node-note {
+    font-size: 10px;
+  }
+  .empty {
+    font-size: 11px;
+  }
+  .index-link,
+  .related-link,
+  .modes a {
+    padding-block: 7px;
+  }
+  /* The Book tab below the header leads to the same page. */
+  .book-home {
+    display: none;
+  }
+}

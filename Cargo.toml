@@ -9,6 +9,7 @@ members = [
   "crates/ciphernode/jobs",
   "crates/ciphernode/node",
   "crates/testing/sim",
+  "playground",
 ]
 resolver = "3"
 
