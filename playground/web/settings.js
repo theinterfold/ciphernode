@@ -16,7 +16,7 @@ const DEFAULT_PREFS = {
     decryption_window: 3600,
   },
   world: { operators: 4, seed: 7, snapshot_every: 10, tickets: 10 },
-  view: { order: "party", refused: true, ticks: true, motion: true, speed: 2, track: true },
+  view: { registry: false, refused: true, ticks: true, motion: true, speed: 2, track: true },
 };
 
 /// What each committee size fixes: N members, H dealers in the roster, T + 1 shares to decrypt.
@@ -31,6 +31,8 @@ const MAX_OPERATORS = 24;
 function loadPrefs() {
   try {
     const saved = JSON.parse(localStorage.getItem(PREFS_KEY) ?? "{}");
+    // Older views could put committee members first.
+    delete saved.view?.order;
     return {
       terms: { ...DEFAULT_PREFS.terms, ...saved.terms },
       world: { ...DEFAULT_PREFS.world, ...saved.world },
@@ -54,16 +56,17 @@ const drawer = { tab: "network", timer: null, network: null, timing: null, redra
 
 function openSettings(tab) {
   if (tab) drawer.tab = tab;
-  closeMenus();
+  closeMenu();
   closePopover();
   $("settings").hidden = false;
-  $("settings-button").setAttribute("aria-expanded", "true");
   renderSettings();
+  $("settings-tabs").querySelector('[aria-selected="true"]').focus();
 }
 
 function closeSettings() {
+  const hadFocus = $("settings").contains(document.activeElement);
   $("settings").hidden = true;
-  $("settings-button").setAttribute("aria-expanded", "false");
+  if (hadFocus) $("menu-button").focus();
 }
 
 function renderSettings() {
@@ -337,7 +340,7 @@ function networkSettings() {
   const change = (update) => changeNetwork(update);
   const nodes = [
     p(
-      "How gossip travels between operators. A change applies to what is sent from now on; what is already in flight keeps its time.",
+      "How gossip travels between operators. A change applies to new messages; queued messages keep their due times.",
       "lede",
     ),
     el("h3", "eyebrow", "Gossip"),
@@ -567,23 +570,24 @@ function viewSettings() {
   const change = (update) => {
     Object.assign(prefs.view, update);
     savePrefs();
-    layout();
     renderRows();
-    renderHeads();
-    renderBand(false);
   };
+  const speed = choice(view.speed, [1, 2, 4, 8, 20].map((n) => [n, `${n} / s`]), (value) => {
+    view.speed = Number(value);
+    prefs.view.speed = view.speed;
+    savePrefs();
+  });
+  const follow = checkbox(prefs.view.track, toggleFollow);
+  follow.id = "follow";
   const fields = el("div", "fields");
   fields.append(
+    field("Theme", choice(document.documentElement.dataset.theme, [["light", "Light"], ["dark", "Dark"]], setTheme)),
+    field("Playback speed", speed, "Deliveries per second while playing."),
+    field("Follow each delivery", follow, "Scroll to its row and flash its operator's card. Shortcut: F."),
     field(
-      "Lanes",
-      choice(
-        prefs.view.order,
-        [
-          ["party", "by party in the focused E3"],
-          ["operator", "by operator number"],
-        ],
-        (order) => change({ order }),
-      ),
+      "Registry reads at time 0",
+      checkbox(prefs.view.registry, (registry) => change({ registry })),
+      "Show the individual setup deliveries before the first E3 request.",
     ),
     field(
       "Messages refused at admission",
@@ -599,13 +603,11 @@ function viewSettings() {
       checkbox(prefs.view.motion, (motion) => change({ motion })),
     ),
   );
-  return [p("What the lanes show. Kept in this browser.", "lede"), fields];
+  return [fields];
 }
 
 function setUpSettings() {
-  $("settings-button").addEventListener("click", () =>
-    $("settings").hidden ? openSettings() : closeSettings(),
-  );
+  $("settings-button").addEventListener("click", () => openSettings());
   $("settings-close").addEventListener("click", closeSettings);
   const chooseTab = (tab) => {
     drawer.tab = tab;

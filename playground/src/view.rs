@@ -9,10 +9,12 @@
 //! it belongs to, and the book's section about it.
 
 mod facts;
+mod proofs;
 mod tree;
 mod words;
 
 pub use facts::{changed, facts, Fact};
+pub use proofs::{proof_outputs, ProofOutput};
 pub use tree::Tree;
 pub use words::{
     effect_phrase, fact_phrase, failure, flight_noun, input_noun, kind_name, list, proof_name,
@@ -304,7 +306,7 @@ fn input_label(input: &Input, names: &Names) -> Label {
             name: purpose(&signed.purpose),
             from: None,
             detail: format!(
-                "{} signatures from the operator key",
+                "Signatures from the operator key: {}",
                 signed.signatures.len()
             ),
             words: String::new(),
@@ -424,17 +426,18 @@ fn job_result(result: &WorkResult, names: &Names) -> (String, String, Option<Lin
                     (checked(dealer, "shares", verdict), DKG_SHARES)
                 }
                 DkgWorkResult::DecryptionKeyMade(_) => (
-                    "summed the roster's shares, with C4".into(),
+                    "made its secret key share, with the C4 proofs".into(),
                     DKG_DECRYPTION_KEY,
                 ),
                 DkgWorkResult::DecryptionKeyChecked { member, verdict } => (
-                    checked(member, "decryption key", verdict),
+                    checked(member, "secret key share proofs", verdict),
                     DKG_DECRYPTION_KEY,
                 ),
                 DkgWorkResult::ProofsFolded(_) => ("folded this node's C0–C4".into(), DKG_FOLD),
-                DkgWorkResult::KeyshareChecked { member, verdict } => {
-                    (checked(member, "keyshare", verdict), DKG_KEYSHARE)
-                }
+                DkgWorkResult::KeyshareChecked { member, verdict } => (
+                    checked(member, "share of the public key", verdict),
+                    DKG_KEYSHARE,
+                ),
                 DkgWorkResult::RosterFolded { slot, .. } => {
                     (format!("folded roster slot {slot}"), DKG_COMMITTEE_KEY)
                 }
@@ -490,17 +493,18 @@ fn work(work: &Work, names: &Names) -> (String, String, Option<Link>) {
                     (format!("check {} shares", about(dealer)), DKG_SHARES)
                 }
                 DkgWork::MakeDecryptionKey { .. } => (
-                    "sum the roster's shares into a decryption key".into(),
+                    "sum the roster's shares into this member's secret key share".into(),
                     DKG_DECRYPTION_KEY,
                 ),
                 DkgWork::CheckDecryptionKey { member, .. } => (
-                    format!("check {} decryption key", about(member)),
+                    format!("check {} secret key share proofs", about(member)),
                     DKG_DECRYPTION_KEY,
                 ),
                 DkgWork::FoldProofs { .. } => ("fold this node's proofs".into(), DKG_FOLD),
-                DkgWork::CheckKeyshare { member, .. } => {
-                    (format!("check {} keyshare", about(member)), DKG_KEYSHARE)
-                }
+                DkgWork::CheckKeyshare { member, .. } => (
+                    format!("check {} share of the public key", about(member)),
+                    DKG_KEYSHARE,
+                ),
                 DkgWork::FoldRoster { slot, .. } => {
                     (format!("fold roster slot {slot}"), DKG_COMMITTEE_KEY)
                 }
@@ -587,7 +591,10 @@ pub fn fact(fact: &ChainFact, names: &Names) -> (String, String, Option<Link>) {
                 TICKETS,
             )
         }
-        ChainFact::SeedReady { seed, .. } => (format!("tickets until {}", seed.deadline), TICKETS),
+        ChainFact::SeedReady { seed, .. } => (
+            format!("Seed: {} · Tickets close at {} s", seed.seed, seed.deadline),
+            TICKETS,
+        ),
         ChainFact::CommitteeFinalized { members, dkg, .. } => (
             format!("{} · DKG deadline {}", names.list(members), dkg.deadline),
             DKG_SHAPE,
@@ -644,7 +651,7 @@ pub fn effect(effect: &Effect, names: &Names) -> Label {
         Effect::Sign(signing) => (
             "sign",
             purpose(&signing.purpose),
-            format!("{} hashes for the operator key", signing.hashes.len()),
+            format!("Hashes for the operator key: {}", signing.hashes.len()),
             SIGNING,
         ),
         Effect::Gossip(message) => {
@@ -876,7 +883,7 @@ fn place_at(state: &E3, snapshot: Option<&Tree>) -> Place {
         ) {
             (true, _, _) => "key published · waiting for the ciphertext",
             (false, true, _) => "decryption · fetching the ciphertext",
-            (false, false, true) => "decryption · no key share: it collects shares",
+            (false, false, true) => "decryption · no secret key share: it collects shares",
             (false, false, false) => "decryption · ciphertext fetched",
         };
         let own = tree.get("own").variant();
@@ -938,22 +945,24 @@ fn place_at(state: &E3, snapshot: Option<&Tree>) -> Place {
             (_, "Building", ..) => at(
                 4,
                 "dkg",
-                "DKG 8 · checking public key shares and folding the roster's proofs",
+                "DKG 8 · checking shares of the public key and folding the roster's proofs",
             ),
             (_, _, "Folding", _) => at(4, "dkg", "DKG 7 · folding its own proofs into one"),
-            (_, _, "Signing", _) => at(4, "dkg", "DKG 7 · signing its folded proof"),
+            (_, _, "Signing", _) => at(4, "dkg", "DKG 7 · signing its fold attestation"),
             (.., "MakingKey") => at(1, "dkg", "DKG 1 · making its encryption key"),
             (.., "SigningKey") => at(1, "dkg", "DKG 1 · signing its encryption key proof"),
             (.., "CollectingKeys") => at(1, "dkg", "DKG 1 · collecting the others' keys"),
             (.., "MakingShares") => at(2, "dkg", "DKG 2 · making its shares"),
-            (.., "SigningShares") => at(2, "dkg", "DKG 2 · signing its shares"),
+            (.., "SigningShares") => at(2, "dkg", "DKG 2 · signing its dealer proofs"),
             (.., "Dealt") => at(3, "dkg", "DKG 3 · shares sent, waiting for a usable roster"),
-            (.., "MakingDecryptionKey") => at(4, "dkg", "DKG 5 · adding up its key share"),
-            (.., "SigningDecryptionKey") => at(4, "dkg", "DKG 5 · signing its key share proofs"),
+            (.., "MakingDecryptionKey") => at(4, "dkg", "DKG 5 · adding up its secret key share"),
+            (.., "SigningDecryptionKey") => {
+                at(4, "dkg", "DKG 5 · signing its secret key share proofs")
+            }
             (.., "DecryptionKeySent") => at(
                 4,
                 "dkg",
-                "DKG 6 · waiting for checks of the other key shares",
+                "DKG 6 · waiting for checks of the other members' secret key share proofs",
             ),
             (.., "KeyshareSent") => at(
                 4,

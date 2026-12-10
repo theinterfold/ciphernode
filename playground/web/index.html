@@ -19,37 +19,49 @@
     <script defer src="share.js"></script>
   </head>
   <body>
-    <header class="masthead">
+    <header id="masthead" class="masthead">
       <div class="brand">
         <strong>Cipher<span class="brand-node">node</span></strong
         ><span class="version">v2 · playground</span>
       </div>
-      <p class="tagline">
-        A committee makes a key, then decrypts a result. Step through its decisions.
-      </p>
-      <div class="masthead-tools">
-        <button
-          id="share-button"
-          class="btn"
-          type="button"
-          title="Keep this run in this browser, or make a link that rebuilds it in a colleague's playground"
-        >
-          <span class="label-long">Save or share</span><span class="label-short">Save</span>
-        </button>
-        <button id="tour-button" class="btn" type="button">
-          <span class="label-long">Take the tour</span><span class="label-short">Tour</span>
-        </button>
-        <button id="help-button" class="btn" type="button" aria-expanded="false">
-          <span class="label-long">How to read this</span><span class="label-short">Help</span>
-        </button>
-        <a class="link" href="../explorer/#book/readme" target="_blank" rel="noopener"
-          ><span class="label-long">Read the book</span><span class="label-short">Book</span> ↗</a
-        >
-        <div id="theme" class="segmented" role="group" aria-label="Theme">
-          <button type="button" value="light">Light</button>
-          <button type="button" value="dark">Dark</button>
+      <div class="masthead-actions">
+        <div id="deliver" role="group" aria-label="Playback">
+          <button id="step" class="btn btn-primary" type="button">Step</button>
+          <button id="play" class="btn" type="button" aria-pressed="false">Play</button>
+          <button id="run-e3" class="btn" type="button">Run E3</button>
         </div>
+        <button id="menu-button" class="btn" type="button" popovertarget="menu">Menu</button>
       </div>
+      <nav id="menu" class="menu-panel" popover aria-label="Playground menu">
+        <details name="menu-section">
+          <summary class="menu-item">Scenarios</summary>
+          <div id="scenario-menu" class="menu-list"></div>
+        </details>
+        <details name="menu-section">
+          <summary class="menu-item">Run to…</summary>
+          <div id="run-menu" class="menu-list">
+            <p class="menu-note">Deliver until the focused E3…</p>
+            <button class="menu-item" type="button" data-run="fact">has its next chain fact</button>
+            <button class="menu-item" type="button" data-run="stage:CommitteeFinalized">has its committee</button>
+            <button class="menu-item" type="button" data-run="stage:KeyPublished">has its key published</button>
+            <button class="menu-item" type="button" data-run="stage:CiphertextReady">has its ciphertext</button>
+            <button class="menu-item" type="button" data-run="stage:Complete">is complete</button>
+            <button class="menu-item" type="button" data-run="stage:Failed">fails</button>
+            <button class="menu-item" type="button" data-run="ended">is let go by every node</button>
+            <p class="menu-note">…or until</p>
+            <button class="menu-item" type="button" data-run="time:60">one more minute</button>
+            <button class="menu-item" type="button" data-run="time:3600">one more hour</button>
+            <button class="menu-item" type="button" data-run="idle">the queue is empty</button>
+          </div>
+        </details>
+        <button id="share-button" class="menu-item" type="button" aria-haspopup="dialog">Save or share</button>
+        <button id="restart" class="menu-item" type="button">Start over</button>
+        <hr />
+        <button id="settings-button" class="menu-item" type="button" aria-controls="settings">Settings</button>
+        <button id="help-button" class="menu-item" type="button" aria-haspopup="dialog" aria-controls="help">Help &amp; tour</button>
+        <a class="menu-item" href="../explorer/#book/readme" target="_blank" rel="noopener">Read the book ↗</a>
+      </nav>
+      <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
     </header>
 
     <main class="main">
@@ -59,7 +71,7 @@
           <svg id="wires" class="wires" aria-hidden="true"></svg>
           <div id="rows" class="rows"></div>
         </div>
-        <div id="band" class="band" aria-label="In flight"></div>
+        <div id="band" class="band" aria-label="Queued deliveries by destination"></div>
       </section>
 
       <aside id="inspector" class="inspector" aria-label="Inspector">
@@ -69,140 +81,14 @@
           </button>
           <button id="tab-e3" type="button" role="tab" value="e3" aria-controls="panel">E3</button>
           <button id="tab-flight" type="button" role="tab" value="flight" aria-controls="panel">
-            In flight
+            Queue
           </button>
           <button id="tab-watch" type="button" role="tab" value="watch" aria-controls="panel" hidden>Watch</button>
         </nav>
+        <label id="e3-picker" class="e3-picker" hidden>Focused E3 <select id="focus"></select></label>
         <div id="panel" class="panel" role="tabpanel"></div>
       </aside>
     </main>
-
-    <footer id="console" class="console" aria-label="Console">
-      <div
-        id="clock"
-        class="screen"
-        title="Virtual time, in seconds. It moves only when something is delivered."
-      >
-        <div class="screen-line">
-          <span class="screen-time"><span id="now">0</span><span class="unit"> s</span></span>
-          <span id="pending" class="screen-pending"></span>
-        </div>
-        <div class="screen-line">
-          <span class="eyebrow">next</span>
-          <span id="next" class="screen-next">nothing in flight</span>
-        </div>
-      </div>
-
-      <div id="deliver" class="cluster" role="group" aria-labelledby="deliver-label">
-        <span id="deliver-label" class="cluster-label">Deliver</span>
-        <div class="cluster-row">
-          <button id="step" class="key key-primary" type="button">
-            <span class="key-icon" data-icon="step"></span><span>Step</span>
-          </button>
-          <button id="play" class="key" type="button" aria-pressed="false">
-            <span class="key-icon" data-icon="play"></span><span id="play-label">Play</span>
-          </button>
-          <label class="key-select" title="Deliveries per second while playing">
-            <span class="visually-hidden">Deliveries per second</span>
-            <select id="speed">
-              <option value="1">1 / s</option>
-              <option value="2">2 / s</option>
-              <option value="4">4 / s</option>
-              <option value="8">8 / s</option>
-              <option value="20">20 / s</option>
-            </select>
-          </label>
-          <div class="menu">
-            <button
-              id="run-button"
-              class="key"
-              type="button"
-              data-menu="run-menu"
-              aria-expanded="false"
-            >
-              <span class="key-icon" data-icon="run"></span><span>Run to</span
-              ><span class="caret">▴</span>
-            </button>
-            <div id="run-menu" class="menu-panel menu-up" hidden>
-              <p class="menu-note">Deliver everything until the focused E3…</p>
-              <button class="menu-item" type="button" data-run="fact">has its next chain fact</button>
-              <button class="menu-item" type="button" data-run="stage:CommitteeFinalized">
-                has its committee
-              </button>
-              <button class="menu-item" type="button" data-run="stage:KeyPublished">
-                has its key published
-              </button>
-              <button class="menu-item" type="button" data-run="stage:CiphertextReady">
-                has its ciphertext
-              </button>
-              <button class="menu-item" type="button" data-run="stage:Complete">is complete</button>
-              <button class="menu-item" type="button" data-run="stage:Failed">fails</button>
-              <button class="menu-item" type="button" data-run="ended">
-                is let go by every node
-              </button>
-              <p class="menu-note">…or until</p>
-              <button class="menu-item" type="button" data-run="time:60">one more minute</button>
-              <button class="menu-item" type="button" data-run="time:3600">one more hour</button>
-              <button class="menu-item" type="button" data-run="idle">nothing is in flight</button>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <div class="cluster" role="group" aria-labelledby="view-label">
-        <span id="view-label" class="cluster-label">View</span>
-        <div class="cluster-row">
-          <div class="focus">
-            <label class="key-select" title="The E3 the phase, the lane order and the cards follow">
-              <span class="visually-hidden">The focused E3</span>
-              <select id="focus"></select>
-            </label>
-            <button id="strip" class="key stage-key" type="button"></button>
-          </div>
-          <button id="follow" class="key switch" type="button" aria-pressed="true">
-            <span class="led" aria-hidden="true"></span><span>Follow</span>
-          </button>
-        </div>
-      </div>
-
-      <div class="cluster cluster-end" role="group" aria-labelledby="world-label">
-        <span id="world-label" class="cluster-label">World</span>
-        <div class="cluster-row">
-          <div class="menu">
-            <button
-              id="scenario-button"
-              class="key"
-              type="button"
-              data-menu="scenario-menu"
-              aria-expanded="false"
-            >
-              <span class="key-icon" data-icon="scenarios"></span><span>Scenarios</span
-              ><span class="caret">▴</span>
-            </button>
-            <div
-              id="scenario-menu"
-              class="menu-panel menu-panel-end menu-wide menu-up"
-              hidden
-            ></div>
-          </div>
-          <button id="settings-button" class="key" type="button" aria-expanded="false">
-            <span class="key-icon" data-icon="settings"></span><span>Settings</span>
-          </button>
-          <button id="restart" class="key" type="button">
-            <span class="key-icon" data-icon="restart"></span><span id="restart-label">Start over</span>
-          </button>
-        </div>
-      </div>
-
-      <div id="invite" class="invite" hidden>
-        <p><b>New here?</b> A short tour shows what each part of the page is for.</p>
-        <div class="help-actions">
-          <button id="invite-yes" class="btn btn-primary" type="button">Take the tour</button>
-          <button id="invite-no" class="btn" type="button">No thanks</button>
-        </div>
-      </div>
-      <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
-    </footer>
 
     <aside id="settings" class="drawer" aria-label="Settings" hidden>
       <header class="drawer-head">
@@ -259,19 +145,26 @@
       <div id="settings-panel" class="drawer-panel" role="tabpanel"></div>
     </aside>
 
-    <div id="help" class="help" hidden>
+    <dialog id="help" class="help" aria-labelledby="help-title">
       <div class="help-inner">
-        <h2>How to read this</h2>
+        <h2 id="help-title">How to read this</h2>
+        <div class="help-actions">
+          <button id="help-tour" class="btn btn-primary" type="button">Take the tour</button>
+          <button id="help-close" class="btn" type="button">Close</button>
+        </div>
         <p>
           One encrypted computation is an <b>E3</b>. Operators take part through their nodes.
-          Each column is a lane: the chain on the left, then the operators. Time runs down.
-          Each row shows the event name from the code. Select it to see what happened and why.
+          Each column is a lane: the chain on the left, then the operators in number order
+          for the whole run. The <b>Time</b> column shows the virtual clock above the delivery times.
+          Select an event name for a short account of what happened. Open <b>Step details</b> for
+          the input, the state at that moment and the effects. The triangle beside the name unfolds
+          the work on the board. At <code>SharesMade</code> each proof has its own branch.
         </p>
         <p>
           First comes selection. The committee then makes a public key together: distributed key
           generation (DKG), in eight steps. Click a heading to fold all rows of that step. Steps
           can overlap; deliveries stay in time order. Repeated reads of one chain fact share a
-          heading. Open it for each operator's read, its time and its wires.
+          heading. Click its name to inspect the first read, or pick an operator's own row.
         </p>
         <p>
           A member that deals shares is a <b>dealer</b>. The dealers whose shares make the key
@@ -280,44 +173,35 @@
           P0 is first to aggregate; a dash means the lottery left it out.
         </p>
         <p>
-          Each lane card shows where its node is now. Select an earlier step for what it held,
-          the work it still owed (its <b>outbox</b>), and when it expected to wake up <em>then</em>.
-          The console at the bottom holds every
-          control, in three groups: Deliver (Step, Play and its speed, Run to), View (the focused
-          E3, its phase, and Follow) and World (Scenarios, Settings, Start over). With Follow on,
-          the board scrolls to each delivery and its node's card flashes. A greyed-out key can do
-          nothing now: hover it to see why. Save or share, at the top, keeps the run in this
-          browser, to open again later, or makes a link that rebuilds it, at this moment, in a
-          colleague's playground.
+          Press <b>Step</b> for one delivery, <b>Play</b> for a steady stream, or <b>Run E3</b>
+          to finish the focused E3 and see its result. <b>Menu → Run to</b> stops at a milestone.
+          Playback speed, Follow and theme are in <b>Menu → Settings → View</b>.
         </p>
         <p>
           An E3 goes through four phases on chain: selection, key generation, computation on the
-          encrypted inputs, and decryption. Complete means the plaintext was published. The chain's lane
-          and View show the phase the focused E3 is in: click it in View for how long each took.
+          encrypted inputs, and decryption. Complete means the plaintext was published. In the
+          <b>E3</b> tab, expand <b>Phase timeline</b> to see how long each phase took. If you have
+          more than one E3, choose which one to follow there.
         </p>
         <div id="legend" class="legend"></div>
         <p>
-          Lines join a row to the row that sent what it delivered. Dashed lines end at the bottom:
-          they are still in flight, and wait in the band below the lanes. Click one there to
-          hurry, delay, duplicate or drop it. Scenarios open a Watch checklist: each check links
-          to the row where it happened and the book section that explains it. Click
-          an operator's name for its faults and its own settings, and + E3 in the chain's lane to
-          request another E3. Settings holds the network, the timing, the terms of new E3s and the
-          world to start.
+          Lines join deliveries to their causes. A dashed line to the bottom ends at work still in
+          the <b>Queue</b>. The band groups it by destination; the Queue tab lists it in delivery
+          order under <b>All queued deliveries</b>. Click the item marked <b>Next</b> in the band
+          to inspect it before stepping. Open <b>Delivery details</b> for its source and controls.
+          In a scenario, expand the checklist in <b>Watch</b> for links to each observation and
+          its book section. Click an operator’s name for its journal, outbox and fault controls.
+          <b>+ E3</b> in the chain’s lane requests another E3.
         </p>
         <p>
           Keys: <kbd>→</kbd> or <kbd>N</kbd> steps, <kbd>Space</kbd> plays, <kbd>F</kbd> turns
           Follow on or off, <kbd>J</kbd> and <kbd>K</kbd> walk the rows, <kbd>Esc</kbd> closes.
         </p>
-        <div class="help-actions">
-          <button id="help-tour" class="btn btn-primary" type="button">Take the tour</button>
-          <button id="help-close" class="btn" type="button">Close</button>
-        </div>
       </div>
-    </div>
+    </dialog>
 
-    <div id="share" class="help" hidden>
-      <div class="help-inner share-inner" role="dialog" aria-labelledby="share-title">
+    <dialog id="share" class="help" aria-labelledby="share-title">
+      <div class="help-inner share-inner">
         <h2 id="share-title">Save or share this run</h2>
         <p>
           A run is kept as its recipe: the world's settings, every change you made, in order, and
@@ -377,7 +261,7 @@
           <button id="share-close" class="btn" type="button">Close</button>
         </div>
       </div>
-    </div>
+    </dialog>
 
     <div id="tour" class="tour" hidden>
       <div id="tour-spot" class="tour-spot"></div>

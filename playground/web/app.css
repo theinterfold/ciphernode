@@ -44,6 +44,8 @@
   --tick: #8c959f;
   /* What dims the page around the tour's spotlight. */
   --scrim: rgba(20, 32, 27, 0.45);
+  --page-pad: clamp(10px, 2vw, 20px);
+  --masthead-height: 46px;
   --time-w: 66px;
   --lane-w: 170px;
   --row-h: 26px;
@@ -115,13 +117,6 @@ input {
 [hidden] {
   display: none !important;
 }
-.visually-hidden {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
-}
 kbd {
   border: 1px solid;
   padding: 0 4px;
@@ -142,11 +137,14 @@ kbd {
 /* ---- Masthead and controls ---- */
 
 .masthead {
+  position: relative;
   display: flex;
+  flex: none;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 24px;
-  min-height: 52px;
-  padding: 0 20px;
+  gap: 4px var(--page-pad);
+  min-height: var(--masthead-height);
+  padding: 5px var(--page-pad);
   border-bottom: 3px solid var(--mint);
 }
 .brand {
@@ -168,30 +166,25 @@ kbd {
   border-left: 1px solid;
   padding-left: 10px;
 }
-.tagline {
-  min-width: 0;
-  font-size: 12px;
-  color: var(--muted);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.masthead-tools {
+.masthead-actions {
   display: flex;
+  flex: 1 1 auto;
   align-items: center;
-  gap: 18px;
-  margin-left: auto;
-  flex: none;
+  justify-content: space-between;
+  gap: var(--page-pad);
 }
-/* Share, the tour and the key: things to do, as buttons. The book is a place to go, as a link. */
-.masthead-tools .btn {
-  padding: 3px 10px;
-  font-size: 12.5px;
-  font-weight: 700;
+#deliver {
+  display: flex;
+  gap: 6px;
 }
-/* A narrow window gets the short labels: the long ones need about 990 px. */
-.label-short {
-  display: none;
+#deliver .btn,
+#menu-button {
+  min-height: 32px;
+}
+/* Switching to Pause keeps the button under the pointer, even on a wrapped bar. */
+#play {
+  min-width: 7ch;
+  padding-inline: 6px;
 }
 .link {
   border: 0;
@@ -266,36 +259,37 @@ input[type="number"] {
 input[type="number"] {
   width: 84px;
 }
-.menu {
-  position: relative;
-}
 .menu-panel {
-  position: absolute;
-  top: calc(100% + 6px);
-  left: 0;
-  z-index: 30;
-  display: grid;
-  gap: 2px;
-  min-width: 250px;
-  /* A narrow window keeps the whole menu: the menu's code moves it back within the edges. */
-  max-width: calc(100vw - 16px);
-  padding: 10px;
+  position: fixed;
+  inset: var(--masthead-height) var(--page-pad) auto auto;
+  width: min(320px, calc(100% - 2 * var(--page-pad)));
+  max-height: calc(100dvh - var(--masthead-height) - 12px);
+  margin: 0;
+  padding: 6px;
   overflow-y: auto;
   overscroll-behavior: contain;
   border: 1px solid;
+  color: var(--ink);
   background: var(--paper);
   box-shadow: 6px 6px 0 var(--tint);
 }
-.menu-panel-end {
-  left: auto;
-  right: 0;
+.menu-panel:popover-open,
+.menu-list {
+  display: grid;
 }
-.menu-wide {
-  min-width: min(360px, calc(100vw - 16px));
+.menu-list {
+  margin: 0 0 6px 12px;
+  padding-left: 8px;
+  border-left: 1px solid var(--line);
 }
-/* Entries of a menu. A submit button in a menu keeps the look of a button. */
+.menu-panel hr {
+  width: 100%;
+  margin: 4px 0;
+  border: 0;
+  border-top: 1px solid var(--line);
+}
 .menu-item {
-  padding: 5px 6px;
+  padding: 7px 8px;
   border: 0;
   text-align: left;
   font-size: 13px;
@@ -310,11 +304,6 @@ input[type="number"] {
   cursor: default;
   background: none;
 }
-/* A menu that opens above its button, as the console's do. */
-.menu-up {
-  top: auto;
-  bottom: calc(100% + 8px);
-}
 .menu-item small {
   display: block;
   color: var(--muted);
@@ -324,18 +313,6 @@ input[type="number"] {
   margin-bottom: 6px;
   font-size: 11px;
   color: var(--muted);
-}
-.menu-form {
-  gap: 9px;
-}
-.menu-form label {
-  display: grid;
-  gap: 3px;
-  font-size: 12px;
-}
-.menu-form .btn {
-  justify-self: start;
-  margin-top: 4px;
 }
 
 /* ---- The board: lane heads, rows, and what is in flight ---- */
@@ -379,6 +356,18 @@ input[type="number"] {
   text-align: right;
   background: var(--paper);
   border-right: 1px solid var(--line);
+}
+.current-time {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.work-status {
+  display: none;
+  font-size: 10px;
+}
+body.busy .work-status {
+  display: block;
 }
 .card {
   flex: none;
@@ -556,12 +545,56 @@ input[type="number"] {
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
 }
-.event-code {
+.branch-toggle {
+  position: absolute;
+  top: 0;
+  width: 21px;
+  height: var(--row-h);
+  border: 0;
+  padding: 0;
   color: var(--muted);
-  font: inherit;
-  font-size: 0.92em;
-  overflow-wrap: anywhere;
+  background: transparent;
+  cursor: pointer;
+}
+.branch-toggle:hover {
+  color: var(--ink);
+  background: var(--tint);
+}
+.branch-label {
+  position: absolute;
+  height: var(--row-h);
+  padding: 0 4px;
+  border: 0;
+  background: var(--paper);
+  font-size: 11px;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.branch-label:hover, .label:hover {
+  text-decoration: underline;
+}
+.branch-label.proof {
+  color: var(--job);
+}
+.branch-label.effect-branch {
+  font-weight: bold;
+}
+.local-branch {
+  stroke-linejoin: round;
+}
+.stage-tag {
+  display: inline-block;
+  border: 1px solid var(--line);
+  padding: 1px 5px;
+  font-size: 11px;
+  color: var(--muted);
 }
 .label.end {
   text-align: right;
@@ -585,9 +618,15 @@ input[type="number"] {
 .fold .t {
   flex: none;
 }
-.disclosure {
+.fold-controls {
   position: sticky;
   left: var(--time-w);
+  display: flex;
+  align-items: center;
+  height: 100%;
+  background: inherit;
+}
+.disclosure {
   display: inline-flex;
   gap: 7px;
   align-items: baseline;
@@ -614,8 +653,8 @@ input[type="number"] {
   white-space: nowrap;
   text-overflow: ellipsis;
 }
-.reads .disclosure b {
-  font-weight: normal;
+.reads .read-title {
+  margin-left: 8px;
 }
 .read-jump {
   max-width: 13em;
@@ -838,6 +877,19 @@ input[type="number"] {
   font-size: 10px;
   line-height: 1.3;
   color: var(--muted);
+}
+.queue-link {
+  align-self: stretch;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  border: 0;
+  border-right: 1px solid var(--line);
+  cursor: pointer;
+}
+.next-badge {
+  font-size: 9px;
+  text-transform: uppercase;
 }
 .band-cell {
   display: flex;
@@ -1083,21 +1135,56 @@ input[type="number"] {
   margin-left: auto;
   color: var(--muted);
 }
-.state-card {
-  margin: 12px 0;
-  padding: 10px 12px;
+.step-input, .state-card, .step-effects {
+  margin: 8px 0;
+  padding: 8px 10px;
   border: 1px solid var(--line);
   border-left: 3px solid var(--mint);
 }
-.panel .state-card h3 {
-  margin: 0 0 8px;
+.step-input {
+  border-left-color: var(--chain);
+}
+.step-effects {
+  border-left-color: var(--sign);
+}
+.panel :is(.step-input, .state-card, .step-effects) h3 {
+  margin: 0 0 5px;
   padding: 0;
   border: 0;
   font-size: 14px;
 }
-.state-card h4 {
-  margin: 10px 0 3px;
-  font-size: 12px;
+.panel .step-outcome {
+  margin: 8px 0;
+  font-weight: bold;
+}
+.step-input .kv, .state-card .kv, .logged-fact .kv {
+  margin: 5px 0;
+}
+.state-card .transition dt {
+  font-size: 11px;
+}
+.payload {
+  min-width: 0;
+  font-size: 11.5px;
+  overflow-wrap: anywhere;
+}
+.payload > summary {
+  padding: 3px 0;
+  cursor: pointer;
+}
+.payload-body {
+  border-left: 1px solid var(--line);
+  padding: 2px 0 4px 8px;
+}
+.payload-values .kv {
+  grid-template-columns: minmax(60px, 1fr) minmax(0, 2fr);
+  margin: 0;
+}
+.payload-values dt {
+  overflow-wrap: anywhere;
+}
+.step-effects .effects + .effects {
+  margin-top: 6px;
 }
 .state-card .btn {
   margin-top: 8px;
@@ -1265,10 +1352,12 @@ input[type="number"] {
   font-size: 13px;
 }
 .toast {
+  pointer-events: none;
   position: absolute;
   left: 50%;
-  bottom: calc(100% + 12px);
+  top: calc(100% + 12px);
   z-index: 50;
+  width: max-content;
   max-width: min(640px, 90vw);
   padding: 8px 14px;
   font-size: 13px;
@@ -1286,6 +1375,26 @@ input[type="number"] {
   display: grid;
   place-items: center;
   background: color-mix(in srgb, var(--paper) 70%, transparent);
+}
+dialog.help {
+  width: 100%;
+  max-width: none;
+  height: 100%;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  color: inherit;
+}
+dialog.help:not([open]) {
+  display: none;
+}
+dialog.help::backdrop {
+  background: transparent;
+}
+dialog.help > .toast {
+  top: auto;
+  bottom: 12px;
 }
 .help-inner {
   display: grid;
@@ -1306,35 +1415,6 @@ input[type="number"] {
   justify-self: start;
 }
 
-@media (max-width: 1280px) {
-  .tagline {
-    display: none;
-  }
-}
-@media (max-width: 640px) {
-  .masthead {
-    flex-wrap: wrap;
-    row-gap: 8px;
-    padding-block: 8px;
-  }
-  /* The tools take a line of their own, and wrap within it. */
-  .masthead-tools {
-    flex: 1 1 100%;
-    flex-wrap: wrap;
-    margin-left: 0;
-  }
-}
-@media (max-width: 1080px) {
-  .masthead-tools {
-    gap: 12px;
-  }
-  .label-long {
-    display: none;
-  }
-  .label-short {
-    display: inline;
-  }
-}
 @media (max-width: 980px) {
   .main {
     grid-template-columns: minmax(0, 1fr);
@@ -1355,11 +1435,12 @@ input[type="number"] {
 
 /* ---- The focused E3 ---- */
 
-.focus {
+.e3-picker {
   display: flex;
   align-items: center;
-  gap: 10px;
-  min-width: 0;
+  gap: 8px;
+  margin: 8px 16px 0;
+  font-size: 12px;
 }
 
 /* ---- The inspector, one idea at a time ---- */
@@ -1426,6 +1507,12 @@ input[type="number"] {
   display: grid;
   gap: 6px;
   padding: 0 0 12px 18px;
+}
+.section-body > :is(.step-input, .state-card, .step-effects) {
+  margin: 0;
+}
+.panel > .track {
+  margin: 12px 0 8px;
 }
 .read-more {
   display: flex;
@@ -1521,7 +1608,7 @@ input[type="number"] {
   color: var(--muted);
 }
 
-/* In flight: one list, and actions for the item picked. */
+/* Delivery queue: the selected item and its actions above the ordered list. */
 .action-bar {
   position: sticky;
   top: -14px;
@@ -1533,8 +1620,13 @@ input[type="number"] {
   border-bottom: 1px solid;
   background: var(--paper);
 }
-.action-bar .what {
-  font-size: 12px;
+.action-bar p {
+  margin: 0;
+}
+@media (max-width: 980px), (max-height: 600px) {
+  .action-bar {
+    position: static;
+  }
 }
 .actions {
   display: flex;
@@ -1594,6 +1686,11 @@ input[type="number"] {
 }
 .flight-row .muted {
   font-size: 11px;
+}
+.flight-row small {
+  display: block;
+  font-size: 10px;
+  color: var(--muted);
 }
 
 /* The operator's menu. */
@@ -1762,20 +1859,6 @@ input[type="number"] {
 body.busy {
   cursor: progress;
 }
-body.busy #next {
-  color: var(--ink);
-  animation: working 0.8s ease-in-out infinite alternate;
-}
-@keyframes working {
-  to {
-    opacity: 0.35;
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  body.busy #next {
-    animation: none;
-  }
-}
 .tour-card {
   position: fixed;
   display: grid;
@@ -1809,20 +1892,6 @@ body.busy #next {
   margin-left: auto;
   font-size: 12px;
 }
-.invite {
-  position: absolute;
-  left: 20px;
-  bottom: calc(100% + 12px);
-  z-index: 50;
-  display: grid;
-  gap: 10px;
-  width: 300px;
-  padding: 14px 16px;
-  font-size: 13px;
-  border: 1px solid;
-  background: var(--paper);
-  box-shadow: 8px 8px 0 var(--tint);
-}
 .help-actions {
   display: flex;
   gap: 8px;
@@ -1841,214 +1910,6 @@ body.busy #next {
 .card-action:hover {
   color: var(--on-mint);
   background: var(--mint);
-}
-
-/* ---- The console: what drives the world, docked below the lanes ---- */
-
-/* A screen, then three groups of keys: Deliver, View and World. Each group is labelled, and
-   every control in it is as tall as the others. The console sits above the board, so its menus,
-   the toast and the invite open over the lanes. A narrow window wraps whole groups. */
-.console {
-  position: relative;
-  z-index: 20;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: stretch;
-  row-gap: 10px;
-  padding: 9px 20px 10px;
-  border-top: 2px solid var(--ink);
-  background: var(--tint);
-}
-/* The screen: the virtual time, how much is in flight, and what Step delivers next. */
-.screen {
-  margin-right: 12px;
-  display: grid;
-  align-content: center;
-  gap: 2px;
-  flex: 1 1 230px;
-  min-width: 200px;
-  max-width: 380px;
-  padding: 4px 10px 5px;
-  border: 1px solid var(--ink);
-  background: var(--paper);
-}
-.screen-line {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-  min-width: 0;
-}
-.screen-time {
-  font-size: 22px;
-  font-weight: 700;
-  line-height: 1.1;
-  font-variant-numeric: tabular-nums;
-}
-.screen-time .unit {
-  font-size: 12px;
-  font-weight: 400;
-}
-.screen-pending {
-  margin-left: auto;
-  font-size: 11px;
-  color: var(--muted);
-  white-space: nowrap;
-}
-.screen .eyebrow {
-  color: var(--muted);
-}
-.screen-next {
-  min-width: 0;
-  font-size: 12px;
-  font-weight: 700;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-.cluster {
-  display: grid;
-  align-content: center;
-  gap: 5px;
-  flex: none;
-  padding: 0 12px;
-  border-left: 1px solid var(--line);
-}
-.cluster-end {
-  margin-left: auto;
-  border-right: 0;
-}
-.cluster-label {
-  font-size: 10px;
-  font-weight: 700;
-  line-height: 1;
-  letter-spacing: 0.095em;
-  text-transform: uppercase;
-  color: var(--muted);
-}
-.cluster-row,
-.console .focus {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-/* On a narrow screen each group takes a line of its own, and its keys wrap. These come after the
-   console's own rules, which they change. */
-@media (max-width: 640px) {
-  .cluster {
-    flex: 1 1 100%;
-    padding: 0;
-    border-left: 0;
-  }
-  .cluster-end {
-    margin-left: 0;
-  }
-  .cluster-row {
-    flex-wrap: wrap;
-  }
-}
-/* A key of the console: raised on a hard shadow, pressed when it is on. */
-.key {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  height: 32px;
-  padding: 0 11px;
-  border: 1px solid var(--ink);
-  font-size: 12.5px;
-  font-weight: 700;
-  background: var(--paper);
-  box-shadow: 0 2px 0 var(--ink);
-  cursor: pointer;
-  white-space: nowrap;
-}
-.key:hover:not(:disabled) {
-  text-decoration: underline;
-}
-.key:active:not(:disabled),
-.key:not(.switch)[aria-pressed="true"] {
-  transform: translateY(1px);
-  box-shadow: 0 1px 0 var(--ink);
-}
-.key-primary {
-  color: var(--paper);
-  background: var(--ink);
-}
-.key:not(.switch)[aria-pressed="true"] {
-  color: var(--on-mint);
-  background: var(--mint);
-}
-.key:disabled {
-  color: var(--muted);
-  border-color: var(--line);
-  background: var(--tint);
-  box-shadow: none;
-  cursor: not-allowed;
-}
-.key-icon {
-  display: inline-flex;
-}
-.key-icon svg {
-  width: 13px;
-  height: 13px;
-}
-.key .caret {
-  margin-left: -2px;
-  font-size: 10px;
-  font-weight: 400;
-}
-/* A choice in the console, as tall as a key. */
-.key-select select {
-  height: 32px;
-  padding: 0 6px;
-  border: 1px solid var(--ink);
-  font-size: 12.5px;
-  font-weight: 700;
-  background: var(--paper);
-  cursor: pointer;
-}
-.key-select select:disabled {
-  color: var(--muted);
-  border-color: var(--line);
-  background: var(--tint);
-  cursor: not-allowed;
-}
-/* The focused E3's stage: a track of its five stages, and the one it is at. */
-.stage-key {
-  gap: 8px;
-  font-weight: 400;
-}
-.stage-key .track {
-  width: 46px;
-  margin: 0;
-}
-.stage-key b {
-  font-weight: 700;
-}
-.stage-key .failed {
-  color: var(--fault);
-}
-/* A switch: its light is on while it is. */
-.led {
-  width: 9px;
-  height: 9px;
-  border: 1px solid currentColor;
-  border-radius: 50%;
-}
-.switch[aria-pressed="true"] .led {
-  border-color: var(--on-mint);
-  background: var(--mint);
-  box-shadow: 0 0 6px var(--mint);
-}
-/* Start over, armed: the next click starts over. It keeps its width, so nothing beside it moves. */
-#restart {
-  min-width: 9.5em;
-  justify-content: center;
-}
-.key.armed {
-  color: var(--paper);
-  border-color: var(--fault);
-  background: var(--fault);
-  box-shadow: 0 2px 0 var(--fault);
 }
 
 /* ---- A node's card, at the head of its lane ---- */
@@ -2272,7 +2133,8 @@ body.busy #next {
   color: var(--muted);
   font-size: 11.5px;
 }
-/* Delete all, armed: the next click deletes every saved run. */
+/* Destructive actions ask for a second click. */
+.menu-item.armed,
 .btn.armed {
   color: var(--paper);
   border-color: var(--fault);

@@ -80,8 +80,9 @@ Compare _convicted_. (3)
 
 **Journal.** The inputs that the engine recorded since the last snapshot, each with its time. (2)
 
-**Key share.** A roster member's piece of the committee's secret key: the sum of the shares that the
-roster's dealers sent it. The code calls it the member's decryption key. (1, 3, 4)
+**Key share (secret key share).** A roster member's piece of the committee's secret key: the sum of
+the shares that the roster's dealers sent it. `DecryptionKey` carries proofs of the share. The share
+itself stays sealed at the node. (1, 3, 4)
 
 **Keyshare.** The message that carries a roster member's share of the public key, with its proof.
 (3)

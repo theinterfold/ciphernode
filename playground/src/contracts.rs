@@ -29,7 +29,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub const RELEASE_DELAY: UnixSecs = 60;
 
 /// What the contracts keep for one E3.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
 pub struct Request {
     pub e3: E3Id,
     pub params: CryptoParams,
@@ -56,7 +56,7 @@ pub struct Request {
     pub terms: Terms,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
 pub struct Published {
     pub by: Address,
     /// The roster, for a key.
@@ -79,8 +79,21 @@ impl Request {
         self.stages.push((stage, now));
     }
 
-    fn ended(&self) -> bool {
+    pub(crate) fn ended(&self) -> bool {
         self.failed.is_some() || self.stage == Stage::Complete
+    }
+
+    pub(crate) fn accepts_ciphertext(&self, now: UnixSecs) -> Result<(), Refusal> {
+        if self.ended() {
+            return Err("the E3 has ended");
+        }
+        if self.stage != Stage::KeyPublished {
+            return Err("no key to compute under");
+        }
+        if now > self.timeout.0 {
+            return Err("after the compute deadline");
+        }
+        Ok(())
     }
 }
 
@@ -160,15 +173,7 @@ impl Contracts {
         now: UnixSecs,
     ) -> Result<ChainFact, Refusal> {
         let request = self.requests.get_mut(&e3).ok_or("no such request")?;
-        if request.ended() {
-            return Err("the E3 has ended");
-        }
-        if request.stage != Stage::KeyPublished {
-            return Err("no key to compute under");
-        }
-        if now > request.timeout.0 {
-            return Err("after the compute deadline");
-        }
+        request.accepts_ciphertext(now)?;
         let deadline = now + request.terms.decryption_window;
         request.reach(Stage::CiphertextReady, now);
         request.timeout = (deadline, FailureReason::DecryptionTimeout);
@@ -200,6 +205,17 @@ impl Contracts {
         now: UnixSecs,
     ) -> Result<Vec<ChainFact>, Refusal> {
         let request = self.requests.get_mut(&e3).ok_or("no such request")?;
+        Self::execute_on(request, sender, transaction, now)
+    }
+
+    /// Also used on a copy when checking whether a pending call can still log a fact.
+    pub(crate) fn execute_on(
+        request: &mut Request,
+        sender: Address,
+        transaction: &Transaction,
+        now: UnixSecs,
+    ) -> Result<Vec<ChainFact>, Refusal> {
+        let e3 = request.e3;
         let fact = match transaction {
             Transaction::SubmitTicket { ticket } => {
                 let seed = request.seed.ok_or("no seed yet")?;

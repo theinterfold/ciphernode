@@ -13,8 +13,13 @@ cargo run -p e3-playground -- --open  # or let it open the browser
 `--port PORT` picks another port. Without it, the playground takes 4747, or any free port if 4747 is
 taken. The first build compiles the workspace's shared crates (see the main README).
 
-A Small committee takes thousands of deliveries. Use **Run to** for a milestone;
-`cargo run --release -p e3-playground` runs long scenarios faster than a debug build.
+A world already has its first request queued. Press **Step** for one delivery, **Play** to watch
+them arrive, or **Run E3** to finish the focused E3 and see the result. **Menu → Run to** stops at
+a milestone of that E3. While waiting for its next chain fact, earlier deliveries for other E3s
+still land in order. When all nodes have let it go and no pending call can log another fact, the
+option is disabled. A failed E3 can still log its settlement and governance's release. A Small
+committee takes thousands of deliveries; `cargo run --release -p e3-playground` runs long
+scenarios faster than a debug build.
 
 ## On the web
 
@@ -32,51 +37,68 @@ that `rust-toolchain.toml` installs. Install `wasm-pack` first, the version CI u
 
 ## What you see
 
-**Take the tour** in the page's header walks through it in two parts. The first points at each part
-of the page. The second starts a new world and follows one E3 from its request to its plaintext,
-stopping at each phase on the row where it happens. A first visit offers the tour once.
+**Menu → Help & tour → Take the tour** walks through the page, then follows one E3 from its
+request to its plaintext, stopping at the row where each phase happens. While Help is open,
+Tab stays in the dialog; Escape returns to Menu.
 
-- **Lanes.** The chain is on the left, then one column per operator. Once the focused E3 has a
-  committee, the operators follow its party order, party 0 first. Time runs down. Each row shows
-  one event name. For example, select `EncryptionKeyProof` in an operator's lane to read how it
-  received its signature and announced its encryption key.
+- **Lanes.** From left to right: the chain, op 1, op 2, op 3, and so on. Each operator keeps
+  its column when the committee is finalized or you switch E3s. The **Time** column shows the
+  current virtual time in seconds above the delivery times. Each row shows one event name.
+  For example, select `Signed EncryptionKeyProof` in an operator's lane to see
+  how it received its signature and announced its encryption key.
 - **Headings.** Fold Selection, any of the eight steps of distributed key generation (DKG), or
   Decryption. Each heading starts at its first delivery. Steps overlap: if DKG 5 continues after
   DKG 7 starts, its later rows still sit at their own times. Operators that read the same chain
-  fact share one heading, even when one reads it late. Open it for individual reads and wires.
+  fact share one heading, even when one reads it late. Click its name to inspect the first read;
+  fold or show its individual reads and wires with the read count.
   The inspector's links, lane arrows and **J/K** open the exact delivery, including a folded one.
   A read during catch-up links to both the restart and the original chain fact.
-- **Wires.** A wire joins a row to the row that sent what it delivered. Messages run between lanes.
-  Jobs and signatures loop back into their own lane. Chain logs fan out from the chain lane. A
-  dashed wire is still in flight: it ends in the band below the lanes.
-- **The band.** What is in flight for each lane, in delivery order. Click an item to deliver it
-  next, delay it, duplicate it, drop it, or fail a blob fetch.
+- **Wires.** A wire joins a delivery to its cause. Select the ▸ beside an event for its individual
+  effects and proof outputs. At `SharesMade`, each C3 names its recipient and row; a proof made
+  only for the fold has no wire into `Sign`. Select a proof for its blob hash, public inputs and
+  the hash the node asked to sign. Select an effect for its fields and links to the deliveries
+  it produced, including copies and losses. Local branches belong to one journal entry, even
+  when it contains many proofs.
+- **Queue.** The band under each lane shows its next two scheduled items. **Next** marks the
+  first across all lanes: pressing Step advances to its due time and delivers it. Click an item
+  for its source, destination and due time. Expand **Delivery details** for its controls or
+  **All queued deliveries** for the full list in time order. **Show more deliveries** moves
+  keyboard focus to the first newly shown item. The available actions depend on the item:
+  for example, **Make due now** changes its place in the queue,
+  **Delay by** moves it later and **Fail the fetch** changes a blob fetch into a failed fetch.
+  A fetch from a peer that is down or cut off shows `FetchFailed`. If the peer becomes reachable
+  before delivery, the queue updates. While other items land, the selected item's controls keep
+  their keyboard focus and the duration you chose.
 - **Lane heads.** One card per operator. Its badge is its place in the focused E3's committee:
-  P0 is first to aggregate; a dash means the lottery left it out. A dot says whether it is up, and a track shows where it is:
-  from its ticket through key generation to decryption. Below are its journal, outbox and next
-  deadline, and flags for its faults and what it published. **+ E3** in the chain's lane requests
+  P0 is first to aggregate; a dash means the lottery left it out. A dot says whether it is up.
+  The track follows it from its ticket through key generation to decryption. Click its name for **Journal & outbox**,
+  including its next wake-up, or **Faults & settings**. **+ E3** in the chain's lane requests
   another E3; the page follows it once its request lands.
-- **The console.** At the bottom, every control. A screen shows the virtual time, how much is in
-  flight, and what Step delivers next. Beside it, three groups of keys: **Deliver** (Step, Play and
-  its speed, Run to), **View** (the focused E3, the phase it is in, which opens its timeline, and
-  Follow) and **World** (Scenarios, Settings, and Start over, which runs the same world again from
-  time 0 after a second click). With Follow on, the board scrolls to each delivery, however far
-  you have scrolled, and the card of the node that took it flashes. A key that can do nothing now
-  is greyed out, and says why on hover.
-- **The inspector.** **Step** shows what came in and why the node acted. Its state card is for
-  that instant, rebuilt from that operator's journal: what it was doing, what it held, the work
-  still in its outbox, its next wake-up, and which facts changed. If that delivery also passed
-  another E3's deadline, **State for** lets you inspect either E3 at the same journal entry.
-  **Show raw state** opens the selected E3's full tree. Open **What survives a restart** for
-  the journal entry, snapshot and outbox write.
-  **E3** shows the committee, its terms, and the time spent in selection, key generation, encrypted
-  computation and decryption. **In flight** lists what is still on the way.
+- **The top bar.** **Step** delivers one item, **Play/Pause** controls playback, and **Run E3**
+  runs the focused E3. **Menu** holds the scenarios and milestones. If a chain reader is
+  offline, Step names the read it skipped. If Run E3 stops before every node has let go, the
+  inspector stays where it was. When the run reaches its target, the E3 tab shows that request's
+  result. With Follow on, the board scrolls to each delivery and the receiving node's card
+  flashes. **Menu → Start over** restarts the same world from time 0; after the run is underway,
+  it asks for a second click.
+- **The inspector.** **Step** shows what happened. `SeedReady` shows the seed and ticket deadline
+  directly. **Step details** opens the input, the historical state and the effects. Open **Input
+  fields** or **Effect fields** for the recorded values. Fields stay open as the selected entry's
+  deliveries land; a new run starts with the details folded. **Changed fields** compares the
+  state before and after the entry. **State after this entry** includes the other facts and **Show raw
+  state**. If the step also passed another E3's deadline, **State for** switches between their
+  histories. **Explanation & journal** shows whether this entry saved a snapshot and what was
+  left in the outbox.
+  Select a chain call and open **Call details** for its arguments, contract state, logs and readers.
+  **E3** shows the current phase or result. If several E3s are on chain, **Focused E3** here
+  chooses which one the board follows. Expand **Phase timeline**, **Committee** or **Request
+  terms** for the timings, members or deadlines.
 
 Click an operator's name for its faults and its own settings: crash and restart it, take it down,
 have it deal shares whose proof fails, drain it, stall its chain writer, make it read the chain
 late, cut it off from the network, or change its tickets for the next request.
 
-**Settings** holds the rest:
+**Menu → Settings** holds the rest:
 
 | Tab      | What it sets                                                                                      |
 | -------- | ------------------------------------------------------------------------------------------------- |
@@ -84,12 +106,13 @@ late, cut it off from the network, or change its tickets for the next request.
 | Timing   | How long a proof, a check, a fetch and a call's inclusion take, each as a span of seconds         |
 | E3 terms | The committee size (Minimum, Micro or Small) and the timeouts of the E3s you request next         |
 | World    | The operators (up to 24), the seed, the snapshot interval and the tickets of a new world          |
-| View     | Lane order, and whether to show refused messages, idle timers and animations                      |
+| View     | Theme, playback speed, Follow, registry setup reads, refused messages, idle timers and animations |
 
 The network and the timing apply at once to what is sent from then on. The rest is kept in the
 browser.
 
-**Scenarios ▴** sets the scene, pauses and opens **Watch**. Each checklist item links to the book.
+**Menu → Scenarios** sets the scene, pauses and opens **Watch**. Expand **Scenario checklist** for all
+observations. Each checklist item links to the book.
 It gets a check and a link to a particular row only when that run records the observation. A writer
 holding a call to publish the key, for example, leaves the publication unchecked until the chain
 actually accepts a key. A link to `/#scenario/<id>` starts the same scenario in the playground
@@ -137,12 +160,15 @@ gossip message and call takes a second. **Settings** changes all of these.
 
 ## Saving and sharing a run
 
-**Save or share**, at the top of the page, keeps a run or hands it on. A run travels as its recipe:
+**Menu → Save or share** pauses playback. The dialog's save, link and download all capture the
+same moment. A run travels as its recipe:
 the setup it started from, then each move since, such as how many things were delivered, a crash, a
-network change, or a delay on one item in flight. The world is deterministic, so the recipe rebuilds
-the same world at the same moment, with the E3 and the row you had selected. When you share a
-scenario, the checklist is rebuilt from the replayed events. The server keeps the recipe as you
-go, at `/api/recipe`.
+network change, or a delay on one queued delivery. The world is deterministic, so the recipe rebuilds
+the same world at the same moment, with the E3 you were following and the row you had selected.
+If you were inspecting a proof, the link unfolds that row on the board and opens the same proof
+in **Step details**, even when the row belongs to another E3. A link without a proof opens on
+the selected row. A scenario's checklist is rebuilt from the replayed events. The server keeps
+the recipe as you go, at `/api/recipe`.
 
 A run carries everything that belongs to the world: its operators and seed, the terms of each E3
 requested, the network and timing settings and every change to them, and every fault and action. It
@@ -174,6 +200,10 @@ on each request, so a reload shows an edit; a release build serves the copy it w
 ```sh
 cargo test -p e3-playground
 ```
+
+With the site served as above, `python3 playground/tests/browser.py` checks the controls and shared
+links in Chromium. Install Python's `playwright` package and run `python3 -m playwright install chromium`.
+Set `PLAYGROUND_URL` to test another address, including a fresh native server.
 
 ## Safety
 

@@ -19,9 +19,24 @@ playground's network, like a real one, hands a share only to its recipient, so a
 receives two `Announced` Shares, not four. After the key the times differ: the playground's
 requester publishes the ciphertext 300 seconds after the key, at 421, not at 100500.
 
-On the board, open the reads of a chain fact to find party 0's delivery. The card for that row
-shows the state just after it, even if you have already run to the plaintext. You can fold any DKG
-step; the remaining rows stay in time order, including steps 5, 6 and 7 where the work overlaps.
+Press **Step** for one delivery or **Run E3** to reach the result; you can inspect earlier rows
+either way. The board shows the chain first, then ops 1, 2, 3 and 4. When the committee is finalized, op 4
+gets the `P0` badge and stays in the rightmost lane. Select op 4's `SeedReady` at 5 s for the
+committee seed (`7`) and ticket deadline (`100 s`). Open **Step details** for the state and
+`SubmitTicket` effect at that entry, even after the run has finished. At 107 s, open the
+triangle beside op 4's `SharesMade`. Its branches show C1, C2a, C2b and each recipient's three
+C3a and three C3b proofs feeding one `Sign` request. The proofs are outputs of one local job;
+they share a delivery time. Select a proof for its blob, public inputs and signing hash, or
+follow the signing effect to the `Signed` input. To share the first C3a for op 3, select
+**C3a · op 3 · encrypt secret row 1** and choose **Menu → Save or share → Copy link**. The link
+opens `SharesMade` with that proof unfolded. In **Watch**, expand **Scenario checklist** for
+links to the `SeedReady` and `SharesMade` rows.
+
+The board’s **Time** column shows the virtual clock. Click the item marked **Next** beneath its
+lane to inspect it in **Queue** without advancing time. Expand **All queued deliveries** for the
+rest in order.
+Folding a DKG step keeps the other rows in time order, including steps 5, 6 and 7 where the
+work overlaps.
 
 ## Party 0: a roster member, and the aggregator
 
@@ -54,7 +69,7 @@ step; the remaining rows stay in time order, including steps 5, 6 and 7 where th
 | 116               | `Announced` Keyshare, from party 1                                                        | `FetchBlobs`                                                                        | 6            |
 | 116               | `Job` DecryptionKeyChecked                                                                | `Gossip` Keyshare: every other roster member's C4 has its verdict                   | DKG 6        |
 | 116               | `Peer` NodeFold                                                                           | none: the fold is kept                                                              | DKG 8        |
-| 117               | `Peer` Keyshare                                                                           | every roster keyshare is here: `Run` CheckKeyshare, twice; `Run` FoldRoster         | DKG 8        |
+| 117               | `Peer` Keyshare                                                                           | all shares of the public key are here: `Run` CheckKeyshare, twice; `Run` FoldRoster | DKG 8        |
 | 118               | `Job` KeyshareChecked, twice                                                              | none                                                                                | DKG 8        |
 | 118               | `Job` RosterFolded                                                                        | `Run` FoldRoster: the second roster member's fold                                   | DKG 8        |
 | 119               | `Job` RosterFolded                                                                        | `Run` AggregateKey                                                                  | DKG 8        |
@@ -76,10 +91,10 @@ step; the remaining rows stay in time order, including steps 5, 6 and 7 where th
 
 Things to notice:
 
-- **Make, sign, send** (chapter 2) appears five times: for the key, the shares, the decryption key,
-  the fold and the decryption shares.
+- **Make, sign, send** (chapter 2) appears five times: for the encryption key, the dealt shares,
+  the secret key share's proofs, the fold attestation and the decryption shares.
 - **One step can do several things.** At 111 one Ready report was all the aggregator needed: in that
-  single step it proposed the roster, accepted it and started its decryption key.
+  single step it proposed the roster, accepted it and started making its secret key share.
 - **Waiting need not mean silence.** The computation runs elsewhere. Three ticks reached party 0
   between key publication and ciphertext and two more after completion. None produced an effect. The
   simulator's [`Sim::schedule_tick`] can leave an earlier wake-up in its queue after the machine's
@@ -92,13 +107,13 @@ Operator 1 submitted a ticket at 5. Its turn to finalize was at 131; by then it 
 make-and-check steps through `Ready` at 110. After that:
 
 - At 112 the roster arrived from party 0. The node accepted it (`Note` RosterAccepted) and started
-  no decryption key: it is not in the roster.
+  no job to make a secret key share: it is not in the roster.
 - It fetched both roster members' `DecryptionKey` messages and ran `CheckDecryptionKey` on each.
 - It fetched both members' `NodeFold` and `Keyshare` messages. Their `Peer` inputs returned no
   effects: it kept them in case it had to take over as key aggregator. It would not need its own
-  decryption key to do that.
+  secret key share to do that.
 - At `CiphertextReady` it fetched the ciphertext. `Fetched` had no effect, because the node holds no
-  decryption key. It then fetched and kept both roster members' `DecryptionShares`.
+  secret key share. It then fetched and kept both roster members' `DecryptionShares`.
 
 ## The operator that was not selected
 

@@ -138,6 +138,137 @@ fn the_aggregator_steps_as_appendix_e_shows_until_the_key() {
 }
 
 #[test]
+fn seed_reads_show_the_logged_value_and_the_effects_of_that_entry() {
+    let mut world = world(Setup {
+        seed: 9_007_199_254_740_993,
+        ..Setup::default()
+    });
+    ended(&mut world);
+    let tx = call(&world, "FulfillRandomness");
+    let state = tx.state.as_ref().unwrap();
+    assert_eq!(state.stage, Stage::Requested);
+    assert!(state.committee.is_none());
+    let fact = &tx.facts[0];
+    let seed = "9007199254740993";
+    assert!(fact.detail.contains(seed));
+    let read = world
+        .events()
+        .iter()
+        .find(|e| e.lane == 4 && matches!(&e.body, Body::Step(s) if s.log == Some(fact.log)))
+        .unwrap();
+    let step = world.inspect_step(read.id, None, false).unwrap();
+    let fields = serde_json::to_value(step).unwrap();
+    assert_eq!(fields["stage"], "Requested");
+    assert_eq!(
+        fields["input"]["Chain"]["fact"]["SeedReady"]["seed"]["seed"],
+        "0x20000000000001"
+    );
+    assert_eq!(
+        fields["input"]["Chain"]["fact"]["SeedReady"]["seed"]["deadline"],
+        100
+    );
+    assert!(fields["effects"][0]["Submit"]["transaction"]["SubmitTicket"]["ticket"].is_number());
+    assert!(fields.get("state").is_none());
+}
+
+#[test]
+fn queue_order_tracks_a_delay_and_the_next_local_answer() {
+    let mut world = world(Setup::default());
+    until(&mut world, Until::Time { at: 106 });
+    let state = world.state(0);
+    let first = &state.flights[0];
+    assert_eq!(
+        (first.source.as_str(), first.name.as_str(), first.due),
+        ("local job runner", "SharesMade", 107)
+    );
+    let delayed = first.id;
+    world.act(delayed, "delay", 10).unwrap();
+
+    let mut queue = world.state(0).flights.into_iter();
+    let next = queue.next().unwrap();
+    assert_ne!(next.id, delayed);
+    assert_eq!(next.due, 107);
+    assert_eq!(queue.find(|f| f.id == delayed).unwrap().due, 117);
+    until(&mut world, Until::Steps { count: 1 });
+    let received = world.events().last().unwrap();
+    assert_eq!(
+        (received.item, received.at, received.lane),
+        (Some(next.id), next.due, next.lane)
+    );
+
+    let answer = &world.state(0).flights[0];
+    assert_eq!(answer.cause, Some(received.id));
+    assert_eq!(answer.source, "local signer");
+    assert_eq!(answer.input_kind, Some("signed"));
+    assert_eq!((answer.due, answer.lane), (received.at, received.lane));
+}
+
+#[test]
+fn the_proofs_inside_one_job_link_to_the_actual_signing_batch() {
+    let mut world = world(Setup::default());
+    ended(&mut world);
+    let mut names = Vec::new();
+    for event in world.events().iter().filter(|e| e.lane == 4) {
+        let Body::Step(step) = &event.body else {
+            continue;
+        };
+        names.extend(step.proofs.iter().map(|proof| proof.name));
+        if step.input.name == "ProofsFolded" {
+            assert_eq!(step.proofs[0].sign_index, Some(0), "the fold attestation");
+        }
+        if step.input.name != "SharesMade" {
+            continue;
+        }
+        if event.part == Some(crate::view::Part::Decryption) {
+            assert_eq!(step.proofs.len(), 1);
+            assert_eq!(
+                (step.proofs[0].name, step.proofs[0].sign_index),
+                ("C6", Some(0))
+            );
+            continue;
+        }
+        assert_eq!(event.part, Some(crate::view::Part::Shares));
+        let inspected = world.inspect_step(event.id, None, false).unwrap();
+        let [e3_protocol::node::Effect::Sign(sign)] = inspected.effects.as_slice() else {
+            panic!("SharesMade returns one signing request")
+        };
+        assert_eq!(step.proofs.len(), 15);
+        assert_eq!(step.proofs.len(), sign.hashes.len());
+        for (i, proof) in step.proofs.iter().enumerate() {
+            assert_eq!(proof.sign_index, Some(i));
+        }
+        for recipient in ["op 3", "op 1"] {
+            let rows: Vec<_> = step
+                .proofs
+                .iter()
+                .filter(|p| p.subject.contains(recipient))
+                .collect();
+            assert_eq!(
+                rows.iter().map(|p| p.name).collect::<Vec<_>>(),
+                ["C3a", "C3a", "C3a", "C3b", "C3b", "C3b"]
+            );
+        }
+    }
+    for name in [
+        "C0",
+        "C1",
+        "C2a",
+        "C2b",
+        "C3a",
+        "C3b",
+        "C4a",
+        "C4b",
+        "Node fold",
+        "Roster fold",
+        "Final DKG proof",
+        "C6",
+        "Final decryption proof",
+    ] {
+        assert!(names.contains(&name), "missing {name}");
+    }
+}
+
+#[test]
 fn a_crashed_node_rebuilds_the_state_it_stopped_in_and_the_e3_still_ends() {
     for at in [103, 108, 112, 117] {
         let mut world = world(Setup::default());
@@ -468,6 +599,31 @@ fn a_member_cut_off_from_the_others_is_left_out_of_the_roster() {
     let roster = world.roster(1);
     assert_eq!(roster.len(), 2);
     assert!(!roster.contains(&cut));
+    let dealer = party(&world, 0);
+    let made = world
+        .events()
+        .iter()
+        .find_map(|e| match &e.body {
+            Body::Step(step) if e.lane == dealer && step.input.name == "SharesMade" => Some(step),
+            _ => None,
+        })
+        .unwrap();
+    let fold_only: Vec<_> = made
+        .proofs
+        .iter()
+        .filter(|p| p.subject.contains("fold only"))
+        .collect();
+    assert_eq!(fold_only.len(), 6);
+    assert!(fold_only
+        .iter()
+        .all(|p| p.sign_index.is_none() && p.subject.contains(&format!("op {cut}"))));
+    assert_eq!(
+        made.proofs
+            .iter()
+            .filter(|p| p.sign_index.is_some())
+            .count(),
+        9
+    );
     let split = world.events().iter().any(|event| {
         matches!(&event.body, Body::Lost { reason, .. } if reason == "the network is split")
     });
@@ -639,7 +795,7 @@ fn every_event_tells_what_happened() {
     assert_eq!(roster.did, "proposed the roster: op 4 and op 3");
     assert!(roster
         .summary
-        .contains("accepted it, and started adding up its key share"));
+        .contains("accepted it, and started adding up its secret key share"));
     assert!(roster
         .summary
         .starts_with("op 4 heard op 3 announce its Ready report. It noted"));
@@ -838,11 +994,11 @@ fn a_step_says_what_the_node_holds_and_what_it_changed() {
         "op 4 (itself) and op 3: proposed by op 4 (itself), and accepted by this node"
     );
     assert_eq!(
-        fact(&held, "5 · Its key share"),
+        fact(&held, "5 · Its secret key share"),
         "made: the roster's shares added up, and sealed in the blob store"
     );
     assert_eq!(
-        fact(&held, "5 · The others' proofs of their key shares"),
+        fact(&held, "5 · The others' proofs of their secret key shares"),
         "valid: op 3"
     );
     assert_eq!(
@@ -864,7 +1020,7 @@ fn a_step_says_what_the_node_holds_and_what_it_changed() {
     assert_eq!(
         fact(&held, "It sends again, while each is still of use"),
         "its encryption key, its shares for op 3, its shares for op 1, its Ready report, its \
-         roster, the proofs of its key share, its share of the public key and its node fold"
+         roster, the proofs of its secret key share, its share of the public key and its node fold"
     );
     assert_eq!(
         fact(&held, "It wakes up"),
@@ -872,7 +1028,7 @@ fn a_step_says_what_the_node_holds_and_what_it_changed() {
     );
     // A member outside the roster adds up no key share.
     assert_eq!(
-        fact(&facts(&world, 1), "5 · Its key share"),
+        fact(&facts(&world, 1), "5 · Its secret key share"),
         "none: this node is outside the roster"
     );
 
@@ -881,7 +1037,7 @@ fn a_step_says_what_the_node_holds_and_what_it_changed() {
     let held = facts(&world, 1);
     assert_eq!(fact(&held, "The roster, from the chain"), "op 4 and op 3");
     assert_eq!(
-        fact(&held, "Its key share"),
+        fact(&held, "Its secret key share"),
         "none for this roster: it sends no decryption share"
     );
     assert_eq!(
@@ -945,7 +1101,7 @@ fn accepting_a_stored_roster_reports_the_handover_and_starts_the_waiting_checks(
     until(&mut world, Until::Time { at: 116 });
     world.set_online(first, false).unwrap();
     until(&mut world, Until::Time { at: 720 });
-    let name = "5 · The others' proofs of their key shares";
+    let name = "5 · The others' proofs of their secret key shares";
     let waiting = fact(&facts(&world, last), name);
     assert!(waiting.contains("waiting for the roster"), "{waiting}");
     let timer = world
@@ -1159,6 +1315,67 @@ fn a_fetch_fails_once() {
 }
 
 #[test]
+fn a_queued_fetch_shows_what_step_will_deliver_on_the_current_network() {
+    let mut world = world(Setup::default());
+    let id = in_flight(&mut world, |actions| actions.contains(&"fail"));
+    world.act(id, "expedite", 0).unwrap();
+    let next = world.state(0).flights.remove(0);
+    assert_eq!((next.id, next.input_kind), (id, Some("peer")));
+    let split = Network {
+        links: vec![Link {
+            operator: next.lane,
+            cut: true,
+            ..Link::default()
+        }],
+        ..Network::default()
+    };
+    world.set_network(split.clone()).unwrap();
+    assert_eq!(world.state(0).flights[0].input_kind, Some("fetch_failed"));
+    world.set_network(Network::default()).unwrap();
+    assert_eq!(world.state(0).flights[0].input_kind, Some("peer"));
+    world.set_network(split).unwrap();
+    until(&mut world, Until::Steps { count: 1 });
+    let event = world.events().iter().find(|e| e.item == Some(id)).unwrap();
+    assert!(matches!(&event.body, Body::Step(step) if step.input.kind == "fetch_failed"));
+}
+
+#[test]
+fn a_copy_and_a_dropped_announcement_identify_the_gossip_effect_that_sent_them() {
+    let mut world = world(Setup::default());
+    until(&mut world, Until::Time { at: 107 });
+    let shares = world
+        .state(0)
+        .flights
+        .into_iter()
+        .find(|f| f.from == Some(4) && f.lane == 3 && f.name == "Shares")
+        .unwrap();
+    let sender = &world.events()[shares.cause.unwrap() as usize - 1];
+    let Body::Step(step) = &sender.body else {
+        panic!("Signed sent the two Shares messages")
+    };
+    let effect = step
+        .effects
+        .iter()
+        .find(|fx| fx.items.contains(&shares.id))
+        .unwrap();
+    let key = Some(effect.key.clone());
+    assert_eq!(shares.gossip_key, key);
+    world.act(shares.id, "duplicate", 0).unwrap();
+    let copy = world
+        .state(0)
+        .flights
+        .into_iter()
+        .find(|f| f.cause == shares.cause && f.gossip_key == key && f.id != shares.id)
+        .unwrap();
+    world.act(shares.id, "drop", 0).unwrap();
+    landed(&mut world, copy.id);
+    for id in [shares.id, copy.id] {
+        let event = world.events().iter().find(|e| e.item == Some(id)).unwrap();
+        assert_eq!((event.cause, &event.gossip_key), (shares.cause, &key));
+    }
+}
+
+#[test]
 fn a_ciphertext_after_the_compute_deadline_is_refused_and_the_e3_fails() {
     // The requester computes a second longer than the hour in which its ciphertext is due.
     let terms = Terms {
@@ -1205,6 +1422,112 @@ fn the_next_fact_is_one_of_the_e3_s_own() {
         .collect();
     assert_eq!(facts.last(), Some(&3), "{facts:?}");
     assert!(facts.contains(&2), "E3 2's fact came first: {facts:?}");
+}
+
+#[test]
+fn an_unreachable_milestone_leaves_other_e3s_deliveries_in_place() {
+    let mut world = world(Setup::default());
+    ended(&mut world);
+    world
+        .make(Move::Request {
+            terms: Terms::default(),
+        })
+        .unwrap();
+    until(&mut world, Until::Fact { e3: 2 });
+    let next = world.state(0).flights[0].id;
+    let recipe = world.recipe();
+    for target in [
+        Until::Fact { e3: 1 },
+        Until::Stage {
+            e3: 1,
+            stage: "Failed".into(),
+        },
+        Until::Fact { e3: 3 }, // Never requested.
+    ] {
+        let ran = world.run(&target).unwrap();
+        assert_eq!((ran.steps, ran.reached), (0, false), "{target:?}");
+        assert_eq!(world.state(0).flights[0].id, next);
+        assert_eq!(world.recipe(), recipe);
+    }
+    assert_eq!(world.stage(2), Some(Stage::Requested));
+}
+
+#[test]
+fn with_all_writers_down_only_outstanding_calls_can_log_a_fact() {
+    let mut world = world(Setup::default());
+    until(&mut world, Until::Fact { e3: 1 });
+    for operator in 1..=4 {
+        world.make(Move::Down { operator }).unwrap();
+    }
+    until(&mut world, Until::Fact { e3: 1 }); // Randomness is already on its way.
+    world.request(Terms::default()).unwrap();
+    let ran = world.run(&Until::Fact { e3: 1 }).unwrap();
+    assert_eq!((ran.steps, ran.reached), (0, false));
+    assert!(world.stage(2).is_none());
+}
+
+#[test]
+fn a_step_reports_its_own_queue_item_even_when_its_reader_is_down() {
+    let mut world = world(Setup::default());
+    world.make(Move::Down { operator: 1 }).unwrap();
+    // Another tab landed the request. This page still needs those events with its reply.
+    until(&mut world, Until::Steps { count: 1 });
+    let id = world.state(0).flights[0].id;
+    let answer = crate::api::answer(
+        &mut world,
+        "POST",
+        "/api/command",
+        "",
+        br#"{"since":0,"run":1,"command":{"op":"step","count":1}}"#,
+    );
+    let reply: serde_json::Value = serde_json::from_slice(&answer.body).unwrap();
+    assert_eq!(reply["ran"]["steps"], 1);
+    assert_eq!(reply["stepped"]["id"], id);
+    assert_eq!(reply["stepped"]["unavailable"], "reader offline");
+    let events = reply["state"]["events"].as_array().unwrap();
+    assert!(events.iter().any(|e| e["name"] == "RequestE3"));
+    assert!(!events.iter().any(|e| e["item"].as_u64() == Some(id)));
+}
+
+#[test]
+fn a_stage_wait_stops_on_failure_but_settlement_and_release_are_still_facts() {
+    let mut world = world(Setup {
+        terms: Terms {
+            compute: None,
+            ..Terms::default()
+        },
+        ..Setup::default()
+    });
+    let ran = world
+        .run(&Until::Stage {
+            e3: 1,
+            stage: "Complete".into(),
+        })
+        .unwrap();
+    assert!(!ran.reached);
+    for expected in ["Failed", "FailureSettled", "DependenciesReleased"] {
+        let Body::Tx(tx) = &world.events().last().unwrap().body else {
+            panic!("the wait must stop at the chain fact {expected}")
+        };
+        assert!(tx.facts.iter().any(|fact| fact.name == expected));
+        if expected != "DependenciesReleased" {
+            until(&mut world, Until::Fact { e3: 1 });
+        }
+    }
+}
+
+#[test]
+fn a_delayed_seed_can_still_log_a_fact_after_the_nodes_let_go() {
+    let mut world = world(Setup::default());
+    let seed = call_in_flight(&mut world, "FulfillRandomness");
+    world.act(seed, "delay", 86_400).unwrap();
+    ended(&mut world);
+    // The governance release can still be queued too.
+    while world.state(0).flights.iter().any(|f| f.id == seed) {
+        until(&mut world, Until::Fact { e3: 1 });
+    }
+    let last = world.events().last().unwrap();
+    assert!(matches!(&last.body, Body::Tx(tx) if tx.facts.iter().any(|f| f.name == "SeedReady")));
 }
 
 #[test]
@@ -1509,7 +1832,7 @@ fn a_member_outside_the_roster_collects_shares_once_it_has_the_ciphertext() {
     landed(&mut world, item);
     assert_eq!(
         label(&world).as_deref(),
-        Some("decryption · no key share: it collects shares")
+        Some("decryption · no secret key share: it collects shares")
     );
 }
 

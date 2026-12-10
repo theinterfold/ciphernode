@@ -15,7 +15,7 @@ use crate::{
 use alloy_primitives::Address;
 use e3_engine::{EffectKey, Store};
 use e3_protocol::{
-    node::{Effect, Input, LogPosition, Node, Transaction},
+    node::{ChainFact, Effect, Input, LogPosition, Node, Stage, Transaction},
     Machine, UnixSecs,
 };
 use serde::Serialize;
@@ -32,6 +32,9 @@ pub struct Event {
     pub cause: Option<u64>,
     /// The item in flight this event delivered.
     pub item: Option<u64>,
+    /// The Gossip entry in the sender's outbox, including for copies and losses at send time.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gossip_key: Option<String>,
     pub sent: Option<UnixSecs>,
     /// Part of the registry's setup at time 0.
     pub setup: bool,
@@ -81,6 +84,8 @@ pub struct StepView {
     /// The step's number in the node's journal.
     pub seq: u64,
     pub input: Label,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub proofs: Vec<view::ProofOutput>,
     /// Two readers of the same confirmed log have the same position, even after a restart.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub log: Option<LogPosition>,
@@ -145,6 +150,12 @@ pub struct TxView {
     pub link: Option<Link>,
     pub accepted: bool,
     pub reason: Option<&'static str>,
+    /// The call that landed, and the contract's copy of its E3 at that instant.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) call: Option<Box<Call>>,
+    pub before_stage: Option<Stage>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub state: Option<Box<crate::contracts::Request>>,
     pub facts: Vec<FactView>,
 }
 
@@ -152,6 +163,7 @@ pub struct TxView {
 pub struct FactView {
     /// The position stays the same when a recovering reader queues a new delivery.
     pub log: LogPosition,
+    pub value: ChainFact,
     pub name: String,
     pub detail: String,
     /// What the fact says, as the object of "logged".
@@ -186,6 +198,16 @@ pub struct FlightView {
     pub lane: u64,
     /// Where it comes from, if from a lane.
     pub from: Option<u64>,
+    /// The sender or local service that supplies this delivery.
+    pub source: String,
+    /// The input variant this item carries, e.g. Peer or FetchFailed from the blob fetcher.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input_kind: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gossip_key: Option<String>,
+    /// A delivery that the current network or process cannot take.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unavailable: Option<&'static str>,
     pub cause: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub log: Option<LogPosition>,
@@ -261,6 +283,8 @@ pub struct RequestView {
     pub holders: Vec<u64>,
     /// Every node has let the E3 go, for good, as `Until::Ended` waits for.
     pub ended: bool,
+    /// Whether a run to the next chain fact still has a possible target.
+    pub can_log_fact: bool,
 }
 
 #[derive(Serialize)]
@@ -279,10 +303,15 @@ pub struct State<'a> {
 }
 
 #[derive(Serialize)]
-pub struct Inspection {
+pub struct Inspection<'a> {
     pub operator: u64,
     pub seq: u64,
     pub e3: Option<u64>,
+    /// Chain stage in this node's copy of the E3, at this entry.
+    pub stage: Option<Stage>,
+    /// The actual journal input and its effects in machine order (deadlines first).
+    pub input: &'a Input,
+    pub effects: Vec<Effect>,
     /// What the node holds after the step, as short facts in plain words: for the selected E3, or
     /// for the node itself when the step has none. A fact the step changed says what it was.
     pub facts: Vec<Fact>,
@@ -294,6 +323,12 @@ pub struct Inspection {
 }
 
 impl World {
+    pub(crate) fn next_flight(&self) -> Option<FlightView> {
+        self.queue
+            .first_key_value()
+            .map(|(slot, item)| self.flight(slot, item))
+    }
+
     pub fn state(&self, since: u64) -> State<'_> {
         let since = usize::try_from(since).unwrap_or(usize::MAX);
         State {
@@ -320,7 +355,7 @@ impl World {
     }
 
     /// The node's state for the E3 of an event, rebuilt from its journal up to that step.
-    pub fn inspect(&self, event: u64) -> Option<Inspection> {
+    pub fn inspect(&self, event: u64) -> Option<Inspection<'_>> {
         self.inspect_step(event, None, true)
     }
 
@@ -330,7 +365,7 @@ impl World {
         event: u64,
         selected: Option<u64>,
         raw: bool,
-    ) -> Option<Inspection> {
+    ) -> Option<Inspection<'_>> {
         let (to, index) = *self.steps.get(&event)?;
         let row = &self.events[event as usize - 1];
         let Body::Step(step) = &row.body else {
@@ -352,7 +387,7 @@ impl World {
         let facts = |node: &Node| view::facts(node, id.as_ref(), operator.address, &self.names);
         let before = facts(&node);
         let (now, input) = &operator.journal[index];
-        node.step(*now, input.clone());
+        let effects = node.step(*now, input.clone());
         let after = facts(&node);
         let state = if raw {
             let printed = match id {
@@ -371,6 +406,9 @@ impl World {
             operator: operator.number,
             seq: index as u64 + 1,
             e3,
+            stage: id.and_then(|id| node.e3(&id).map(|state| state.stage)),
+            input,
+            effects,
             facts,
             removed,
             state,
@@ -517,6 +555,7 @@ impl World {
                     terms: request.terms,
                     holders: self.holders(&request.e3),
                     ended: self.ended(&request.e3),
+                    can_log_fact: self.can_log_fact(request),
                 }
             })
             .collect()
@@ -525,12 +564,16 @@ impl World {
     pub(super) fn flight(&self, slot: &Slot, item: &Item) -> FlightView {
         let lane_of = |to: &usize| self.operators[*to].number;
         // What every item in flight has, whatever it carries.
-        let flight = |lane: u64, kind: &'static str| FlightView {
+        let flight = |lane: u64, kind: &'static str, source: String| FlightView {
             id: item.id,
             due: slot.0,
             sent: item.sent,
             lane,
             from: None,
+            source,
+            input_kind: None,
+            gossip_key: item.gossip_key(),
+            unavailable: None,
             cause: item.cause,
             log: None,
             kind,
@@ -547,41 +590,74 @@ impl World {
                 flight: carried,
                 ..
             } => {
-                let label = view::input(input, &self.names);
+                let failure = self.unavailable_fetch(*to, *carried, input);
+                let arriving = failure.as_ref().unwrap_or(input);
+                let label = view::input(arriving, &self.names);
+                let unavailable = if self.gossip_loss(*to, *carried, input).is_some() {
+                    Some("lost on arrival")
+                } else if self.operators[*to].engine.is_none() {
+                    Some(if *carried == Flight::Chain {
+                        "reader offline"
+                    } else {
+                        "operator offline"
+                    })
+                } else {
+                    None
+                };
                 let lane = lane_of(to);
-                let (kind, from, actions) = match carried {
-                    Flight::Chain => ("chain", Some(0), vec![]),
-                    Flight::Gossip => (
+                let (kind, from, source, actions) = match carried {
+                    Flight::Chain => ("chain", Some(0), "chain".into(), vec![]),
+                    Flight::Gossip(_) => (
                         "gossip",
                         label.from,
+                        label
+                            .from
+                            .map_or_else(|| "peer".into(), |n| format!("op {n}")),
                         vec!["expedite", "delay", "duplicate", "drop"],
                     ),
-                    Flight::Job => ("job", Some(lane), vec!["expedite", "delay"]),
-                    Flight::Signature => ("signature", Some(lane), vec![]),
+                    Flight::Job => (
+                        "job",
+                        Some(lane),
+                        "local job runner".into(),
+                        vec!["expedite", "delay"],
+                    ),
+                    Flight::Signature => ("signature", Some(lane), "local signer".into(), vec![]),
                     Flight::Blobs { .. } => {
                         let fetching = matches!(input.as_ref(), Input::Peer(_));
                         let actions = match fetching {
                             true => vec!["expedite", "delay", "fail"],
                             false => vec!["expedite", "delay"],
                         };
-                        ("blobs", label.from, actions)
+                        ("blobs", label.from, "blob fetcher".into(), actions)
                     }
-                    Flight::Ciphertext => ("ciphertext", None, vec!["expedite", "delay"]),
-                    Flight::Eligibility => ("eligibility", Some(0), vec!["expedite", "delay"]),
-                    Flight::Setting => ("setting", Some(lane), vec![]),
+                    Flight::Ciphertext => (
+                        "ciphertext",
+                        None,
+                        "availability layer".into(),
+                        vec!["expedite", "delay"],
+                    ),
+                    Flight::Eligibility => (
+                        "eligibility",
+                        Some(0),
+                        "bonding registry".into(),
+                        vec!["expedite", "delay"],
+                    ),
+                    Flight::Setting => ("setting", Some(lane), "operator setting".into(), vec![]),
                 };
                 FlightView {
                     from,
+                    unavailable,
+                    input_kind: Some(label.kind),
                     log: match input.as_ref() {
                         Input::Chain(event) => Some(event.at),
                         _ => None,
                     },
                     name: label.name,
                     detail: label.detail,
-                    words: view::flight_noun(input, &self.names),
+                    words: view::flight_noun(arriving, &self.names),
                     e3: input_e3(input).as_ref().map(e3_number),
                     actions,
-                    ..flight(lane, kind)
+                    ..flight(lane, kind, source)
                 }
             }
             What::Tick { to } => FlightView {
@@ -590,15 +666,15 @@ impl World {
                 detail: "the machine's next deadline".into(),
                 words: "its timer".into(),
                 actions: vec!["delay"],
-                ..flight(lane_of(to), "tick")
+                ..flight(lane_of(to), "tick", "local timer".into())
             },
             What::CaughtUp { to } => FlightView {
                 from: Some(0),
-                name: "Caught up".into(),
+                name: "CaughtUp".into(),
                 detail: "the reader has reached the confirmed head it can see".into(),
                 words: "its catch-up with the chain".into(),
                 actions: vec!["delay"],
-                ..flight(lane_of(to), "caught_up")
+                ..flight(lane_of(to), "caught_up", "chain reader".into())
             },
             What::Tx { from, call } => {
                 let (name, detail) = self.call_label(call);
@@ -613,7 +689,7 @@ impl World {
                     words: self.call_title(*from, call),
                     e3: call.e3().as_ref().map(e3_number),
                     actions: vec!["expedite", "delay", "drop"],
-                    ..flight(0, "tx")
+                    ..flight(0, "tx", self.party_name(*from))
                 }
             }
         }

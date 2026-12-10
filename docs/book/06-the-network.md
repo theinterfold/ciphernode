@@ -91,9 +91,10 @@ because the signed payload contains the hash of the proof's bytes (chapter 4). T
 checked afterwards.
 
 A few kinds bend the rule that the first one wins, each for a reason from chapter 3. A node can
-receive a decryption key, a keyshare or a fold before it knows the roster, so it keeps them, and
-once a roster is accepted only those of its members count. A Ready report may grow. A proposer may
-replace a roster that turned out to be unusable, until this node accepts one. And an accusation
+receive proofs of a secret key share, a share of the public key or a node fold before it knows the
+roster. It keeps them; once a roster is accepted only its members' messages count. A Ready report
+may grow. A proposer may replace a roster that turned out to be unusable until this node accepts
+one. And an accusation
 carries the accused's signed proof and the accuser's vote, each with checks of its own.
 
 ### The hold

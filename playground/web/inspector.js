@@ -1,20 +1,21 @@
 "use strict";
 
-// The panel on the right: one step at a time (a plain summary first, the details folded below),
-// the focused E3 on chain, and what is in flight.
+// The panel on the right: one input, its historical state and effects; the E3; the delivery queue.
 
 function showTab(tab) {
+  const changed = view.tab !== tab;
   view.tab = tab;
   view.panelKey = null;
   renderPanel();
+  if (changed) $("panel").scrollTop = 0;
 }
 
 /// Which tabs have something to show, and why the others do not.
 function tabsWithContent() {
   return {
     step: null,
-    e3: store.chain.length ? null : "No E3 yet",
-    flight: store.flights.length ? null : "Nothing is in flight",
+    e3: store.chain.length || queuedRequest() ? null : "No E3 yet",
+    flight: null,
     watch: view.scenario ? null : "Choose a scenario to see what to watch for",
   };
 }
@@ -22,6 +23,7 @@ function tabsWithContent() {
 function renderPanel() {
   const empty = tabsWithContent();
   if (empty[view.tab]) view.tab = "step";
+  renderE3Picker();
   for (const button of $("tabs").querySelectorAll("button")) {
     const chosen = button.value === view.tab;
     button.setAttribute("aria-selected", String(chosen));
@@ -36,15 +38,13 @@ function renderPanel() {
     }
     button.title = empty[button.value] ?? "";
     if (button.value === "flight") {
-      button.textContent = store.flights.length
-        ? `In flight · ${fmt(store.flights.length)}`
-        : "In flight";
+      button.textContent = `Queue · ${fmt(store.flights.length)}`;
     }
   }
   const panel = $("panel");
   const show = (nodes) => panel.replaceChildren(...nodes.filter((node) => node));
   if (view.tab === "e3") return show(e3Panel());
-  if (view.tab === "flight") return show(flightPanel());
+  if (view.tab === "flight") return renderFlightPanel(panel);
   if (view.tab === "watch") {
     const key = `watch:${store.run}:${view.scenario.id}:${view.observations.join(",")}`;
     if (view.panelKey !== key) {
@@ -60,15 +60,17 @@ function renderPanel() {
   // changes; and the lane's steps around it, which its arrows go to.
   const logs = new Set(event?.facts?.map(readKey));
   const flights = event ? store.flights.filter((f) => f.cause === event.id || (f.log && logs.has(readKey(f)))) : [];
-  const pending = flights.map((f) => `${f.id}@${f.due}`).join(",");
+  const pending = flights.map((f) => `${f.id}@${f.due}:${f.input_kind ?? f.kind}:${f.unavailable ?? ""}`).join(",");
   const around = event ? `${neighbour(event.id, -1, true)}~${neighbour(event.id, 1, true)}` : "";
   const reads = event?.log ? store.logs.get(readKey(event)).reads.length : 0;
   const key = `${store.run}:${view.selected}:${landed}:${pending}:${around}:${reads}`;
   if (view.panelKey === key) return;
   const same = view.panelKey?.startsWith(`${store.run}:${view.selected}:`);
   const scroll = panel.scrollTop;
+  const active = same && panel.contains(document.activeElement) ? document.activeElement : null;
   view.panelKey = key;
   show(event ? eventPanel(event) : introPanel());
+  if (active?.isConnected) active.focus({ preventScroll: true });
   panel.scrollTop = same ? scroll : 0;
 }
 
@@ -83,42 +85,42 @@ function legendList() {
 }
 
 function introPanel() {
-  const tour = el("button", "btn btn-primary", "Take the tour");
-  tour.type = "button";
-  tour.addEventListener("click", () => startTour("dashboard"));
   const follow = el("button", "btn", "Follow one E3");
   follow.type = "button";
   follow.addEventListener("click", () => startTour("e3"));
-  const actions = el("div", "help-actions");
-  actions.append(tour, follow);
   return [
     el("h2", null, "One step at a time"),
-    p(
-      "One encrypted computation is called an E3. A committee makes its public key together, then decrypts the result. Press Step to deliver the next item, or choose a scenario to follow.",
-      "lede",
-    ),
-    p("Click a row to see why it happened, what changed at that node, and what it is waiting for."),
-    actions,
-    el("h3", "eyebrow", "Marks"),
-    legendList(),
-    line(book(BOOK.step), " ", book(BOOK.sim)),
+    p("An E3 is one encrypted computation. Press Step for one delivery or Run E3 to see the result."),
+    p("Select a row to see what happened.", "muted"),
+    section("guide", "Reading the board", null, () => [
+      follow, legendList(), line(book(BOOK.step), " ", book(BOOK.sim)),
+    ]),
   ];
 }
 
-/// A folded part of the panel, which stays open or closed as the reader left it.
+/// A disclosure keeps the reader's choice across redraws. Pass a function to build expensive
+/// content (including journal reads) only when opened.
 function section(id, title, hint, children) {
   const details = el("details", "section");
+  const body = el("div", "section-body");
+  const fill = () => {
+    const nodes = typeof children === "function" ? children() : children;
+    body.replaceChildren(...nodes.filter(Boolean));
+  };
   details.open = view.sections.has(id);
+  if (details.open || typeof children !== "function") fill();
   details.addEventListener("toggle", () => {
     if (!details.isConnected) return;
-    if (details.open) view.sections.add(id);
-    else view.sections.delete(id);
+    if (details.open) {
+      view.sections.add(id);
+      if (!body.hasChildNodes()) fill();
+    } else {
+      view.sections.delete(id);
+    }
   });
   const summary = el("summary");
   summary.append(el("span", "eyebrow", title));
   if (hint) summary.append(el("span", "hint", hint));
-  const body = el("div", "section-body");
-  body.append(...children.filter(Boolean));
   details.append(summary, body);
   return details;
 }
@@ -142,13 +144,14 @@ function labelCode({ kind, name }) {
   return name === variant ? name : `${variant} ${name}`;
 }
 
-function codeTag(name) {
-  return el("code", "event-code", `(${name})`);
-}
-
 function header(title, event) {
   const head = el("div", "step-head");
-  const when = [`${fmt(event.at)} s`, event.e3 !== null ? `E3 ${event.e3}` : null, PART_NAMES[event.part]];
+  const when = [
+    `${fmt(event.at)} s`,
+    event.type === "step" ? `op ${event.lane}` : null,
+    event.e3 !== null ? `E3 ${event.e3}` : null,
+    PART_NAMES[event.part],
+  ];
   head.append(
     el("h2", null, title),
     el("span", "when", when.filter(Boolean).join(" · ")),
@@ -158,6 +161,7 @@ function header(title, event) {
     const button = el("button", "btn", text);
     button.type = "button";
     button.title = hint;
+    if (text === "◀" || text === "▶") button.setAttribute("aria-label", hint);
     button.disabled = id === null || id === undefined;
     button.addEventListener("click", () => select(id, { scroll: true }));
     return button;
@@ -167,7 +171,8 @@ function header(title, event) {
     navButton("▶", neighbour(event.id, 1, true), "The lane's step after"),
     navButton("What sent it", event.cause ?? null, "The row that sent what this one delivered"),
   );
-  return [head, nav, p(event.summary, "story")];
+  const who = event.lane === 0 ? "The chain" : `Op ${event.lane}`;
+  return [head, p(`${who} ${event.did}.`, "step-outcome"), nav];
 }
 
 function eventPanel(event) {
@@ -183,28 +188,28 @@ function eventPanel(event) {
     case "refused":
       return [
         ...header(`op ${event.lane} · refused`, event),
-        causeLine(event),
-        readMore(BOOK.admission, BOOK.rule),
+        section("delivery-context", "Delivery details", null, [p(event.summary), causeLine(event), readMore(BOOK.admission, BOOK.rule)]),
       ];
     case "lost":
       return [
         ...header(`${operatorName(event.lane)} · lost`, event),
-        causeLine(event),
-        event.input.kind === "tx" ? p("The call never reached the contracts, so there is no chain log for it.", "muted") : p(
-          "Gossip has no delivery receipt. The sender sends a message again, now and then, while it is still useful; a node that missed it gets another chance only that way.",
-          "muted",
-        ),
-        readMore(BOOK.resend),
+        section("delivery-context", "Delivery details", null, [
+          causeLine(event),
+          p(event.input.kind === "tx"
+            ? "The call never reached the contracts, so there is no chain log for it."
+            : "Gossip has no delivery receipt. A node that missed the message gets another chance when the sender sends it again."),
+          readMore(BOOK.resend),
+        ]),
       ];
     case "offline":
       return [
         ...header(`op ${event.lane} · down`, event),
-        p(
-          "While it is down, gossip sent to it is lost, and the chain goes on without it: its reader reads what it missed when it starts again.",
-          "muted",
-        ),
-        event.abandoned.length ? abandonedList(event.abandoned) : null,
-        readMore(BOOK.crash),
+        section("recovery", "Recovery details", null, [
+          p(event.summary),
+          p("While the node is down, gossip sent to it is lost. After it starts again its reader catches up with the chain."),
+          event.abandoned.length ? abandonedList(event.abandoned) : null,
+          readMore(BOOK.crash),
+        ]),
       ];
     default:
       return [...header(operatorName(event.lane), event)];
@@ -230,20 +235,11 @@ const ADMISSION_TEXT = {
 
 /// Where items went, one line for each outcome: the rows that took them, the ones still in
 /// flight, and the ones that went nowhere.
-function fates(items, delivered = "Delivered to ") {
+function fates(received, flying, { chainReads = false, gone = 0 } = {}) {
   const outcomes = { delivered: [], refused: [], lost: [] };
-  const flying = [];
-  let gone = 0;
-  for (const item of items) {
-    const consumer = store.byId.get(store.consumer.get(item));
-    if (consumer) {
-      const kind = consumer.type === "refused" || consumer.type === "lost" ? consumer.type : "delivered";
-      outcomes[kind].push(consumer);
-      continue;
-    }
-    const flight = store.flights.find((f) => f.id === item);
-    if (flight) flying.push(flight);
-    else gone += 1;
+  for (const event of received) {
+    const kind = event.type === "refused" || event.type === "lost" ? event.type : "delivered";
+    outcomes[kind].push(event);
   }
   const lines = [];
   const rows = (text, events) => {
@@ -251,44 +247,170 @@ function fates(items, delivered = "Delivered to ") {
     const node = el("span", "sub", text);
     events.forEach((event, index) => {
       if (index) node.append(", ");
-      node.append(goto(event.id, `${operatorName(event.lane)} at ${fmt(event.at)}`));
+      const name = chainReads ? "" : `${deliveryName(event)} · `;
+      node.append(goto(event.id, `${name}${operatorName(event.lane)} at ${fmt(event.at)} s`));
     });
     lines.push(node);
   };
-  rows(delivered, outcomes.delivered);
-  rows("Refused by ", outcomes.refused);
-  rows("Lost on the way to ", outcomes.lost);
+  rows(chainReads ? "Read by " : "Delivered: ", outcomes.delivered);
+  rows("Refused at admission: ", outcomes.refused);
+  rows("Lost: ", outcomes.lost);
   if (flying.length) {
-    const due = new Set(flying.map((flight) => flight.due));
-    const text =
-      due.size === 1
-        ? `In flight to ${flying.map((f) => operatorName(f.lane)).join(", ")}, due at ${fmt(flying[0].due)}`
-        : `In flight to ${flying.map((f) => `${operatorName(f.lane)} (due ${fmt(f.due)})`).join(", ")}`;
-    lines.push(el("span", "sub", text));
+    const queued = el("span", "sub", "Queued: ");
+    flying.forEach((flight, i) => {
+      if (i) queued.append(", ");
+      const link = el("button", "goto", nextDelivery(flight));
+      link.type = "button";
+      link.addEventListener("click", () => showFlight(flight.id));
+      queued.append(link);
+    });
+    lines.push(queued);
   }
   if (gone) lines.push(el("span", "sub", gone === 1 ? "Called off, or dropped" : `${gone} called off, or dropped`));
   return lines;
 }
 
-function effectList(effects, deadline) {
+function effectFates(event, effect) {
+  if (effect.kind === "gossip") {
+    // Two Shares effects in the same step have different recipients. Copies, including a copy
+    // made by hand later, still name the outbox entry of their own message.
+    const received = (store.children.get(event.id) ?? [])
+      .map((id) => store.byId.get(id))
+      .filter((child) => child.gossip_key === effect.key);
+    const flying = store.flights.filter((f) => f.cause === event.id && f.gossip_key === effect.key);
+    return fates(received, flying);
+  }
+  const received = effect.items.map((id) => store.byId.get(store.consumer.get(id))).filter(Boolean);
+  const flying = store.flights.filter((f) => effect.items.includes(f.id));
+  return fates(received, flying, { gone: effect.items.length - received.length - flying.length });
+}
+
+function effectList(event, effects, deadline, valueAt) {
   const list = el("ul", "effects");
-  for (const effect of effects) {
+  for (const [i, effect] of effects.entries()) {
     const item = el("li", `effect ${effect.kind}`);
     const scope = store.chain.length > 1 ? `E3 ${effect.e3}: ` : "";
-    const what = el("span", "what", `${deadline ? "⏱ " : ""}${scope}${effect.words}`);
-    what.append(" ", codeTag(labelCode(effect)));
-    what.title = `Entry ${effect.key}: ${effect.detail}`;
-    const outcomes = fates(effect.items);
-    if (effect.lost.length) {
-      const lanes = effect.lost.map((n) => `op ${n}`).join(", ");
-      outcomes.push(el("span", "sub", `Lost on the way to ${lanes}`));
-    }
+    const what = el("b", "what", `${scope}${labelCode(effect)}`);
+    const detail = eventDetail(effect);
+    const outcomes = effectFates(event, effect);
     if (effect.status === "held") outcomes.push(el("span", "sub", "Held in the outbox"));
-    item.append(what);
+    if (deadline) item.append(el("small", "muted", "Deadline passed"));
+    item.append(what, el("span", null, detail));
     item.append(...outcomes);
+    if (valueAt) {
+      item.append(payload("Effect fields", () => valueAt(i), `effect-${effect.key}`));
+    }
     list.append(item);
   }
   return list;
+}
+
+function eventDetail(label) {
+  return label.repeated ? label.words : label.detail || label.words;
+}
+
+/// Open the exact public values carried by the input/effect. Nested maps and large proof lists
+/// are built only as they are opened. Keep named fields intact when their delivery links update.
+function payload(title, load, id) {
+  if (id && view.fields.has(id)) return view.fields.get(id);
+  const details = el("details", "payload");
+  if (id) {
+    details.id = id;
+    view.fields.set(id, details);
+  }
+  const body = el("div", "payload-body");
+  details.append(el("summary", null, title), body);
+  details.addEventListener("toggle", async () => {
+    if (!details.open || body.hasChildNodes()) return;
+    body.append("Reading…");
+    try {
+      let value = await load();
+      const variants = [];
+      while (value && typeof value === "object" && !Array.isArray(value)) {
+        const keys = Object.keys(value);
+        if (keys.length !== 1 || !/^[A-Z]/.test(keys[0])) break;
+        variants.push(keys[0]);
+        value = value[keys[0]];
+      }
+      const path = variants.length ? [el("small", "muted", variants.join(" › "))] : [];
+      const entries = value !== null && typeof value === "object" ? Object.entries(value) : [];
+      if (!entries.length) {
+        body.replaceChildren(...path, el("code", null, value === null ? "None" : typeof value === "object" ? "(empty)" : String(value)));
+        return;
+      }
+      const list = el("div", "payload-values");
+      for (const [name, field] of entries) {
+        if (field !== null && typeof field === "object") {
+          list.append(payload(Array.isArray(field) ? `${name} [${field.length}]` : name, () => field));
+        } else {
+          const pair = el("dl", "kv");
+          pair.append(el("dt", null, name), el("dd", null, field === null ? "None" : String(field)));
+          list.append(pair);
+        }
+      }
+      body.replaceChildren(...path, list);
+    } catch (error) {
+      body.replaceChildren(p(error.message, "muted"));
+    }
+  });
+  return details;
+}
+
+function proofList(event, reading) {
+  const names = [...new Set(event.proofs.map((p) => p.name))].join(", ");
+  const rows = event.proofs.map((proof, i) => {
+    const field = payload(`${proof.name} · ${proof.subject}`, async () => {
+      const fields = { "Proof blob": proof.data.hash, "Bytes": proof.data.len, "Public inputs": proof.public_inputs };
+      if (proof.sign_index != null) {
+        const { effects } = await reading.result;
+        const index = event.effects.findIndex((e) => e.kind === "sign" && e.e3 === event.e3);
+        const batch = effects[event.deadlines.length + index].Sign;
+        const label = batch.purpose.Dkg === "FoldAttestation" ? "Fold attestation hash" : `Signing hash ${proof.sign_index + 1}`;
+        fields[label] = batch.hashes[proof.sign_index];
+      }
+      return fields;
+    }, `proof-${event.id}-${i}`);
+    field.dataset.proof = i;
+    return field;
+  });
+  return section("proofs", `Proof outputs (${event.proofs.length})`, names, [
+    p("Returned together by one mock job.", "muted"), ...rows,
+  ]);
+}
+
+/// Board branches and shared links open the same field of the same journal entry.
+function inspectBranch(event, target, scroll = false) {
+  if (!view.expandedSteps.has(event.id)) {
+    view.expandedSteps.add(event.id);
+    renderRows();
+  }
+  view.sections.add("step-details");
+  view.panelKey = null;
+  select(event.id, { scroll });
+  const field = $(target);
+  if (!field) return;
+  for (let node = field; node; node = node.parentElement) {
+    if (node.tagName === "DETAILS") node.open = true;
+  }
+  field.querySelector("summary")?.focus({ preventScroll: true });
+  field.scrollIntoView({ block: "nearest" });
+}
+
+// Several proofs may be open. Tabbing past a closed one leaves the last inspected proof selected.
+function rememberProof({ target }) {
+  const field = target.closest("details[open][data-proof]");
+  if (field) view.proof = Number(field.dataset.proof);
+}
+$("panel").addEventListener("focusin", rememberProof);
+$("panel").addEventListener("toggle", rememberProof, true);
+
+function factValues(fact) {
+  const seed = fact.value.SeedReady?.seed;
+  if (!seed) return p(fact.detail);
+  const values = el("dl", "kv");
+  values.append(el("dt", null, "Committee seed"), el("dd", null, BigInt(seed.seed).toString()),
+    el("dt", null, "Ticket deadline"), el("dd", null, `${fmt(seed.deadline)} s`));
+  return values;
 }
 
 function outboxList(entries) {
@@ -315,19 +437,47 @@ function abandonedList(abandoned) {
 }
 
 function stepPanel(event) {
-  const nodes = header(`op ${event.lane} · step ${event.seq}`, event);
-  nodes.push(stateBlock(event));
-
-  const input = [];
-  const what = p(event.input.words);
-  what.append(" ", codeTag(labelCode(event.input)));
-  what.title = event.input.detail;
-  input.push(what);
-  input.push(causeLine(event));
+  const nodes = header(deliveryName(event), event);
   const log = store.logs.get(readKey(event));
+  const fact = log?.source.facts.find((f) => readKey(f) === readKey(event));
+  if (fact?.value.SeedReady) nodes.push(factValues(fact));
+  if (event.before !== event.after) {
+    nodes.push(line("State: ", event.before ?? "Not held", " → ", event.after ?? "No longer held"));
+  }
+  if (event.other_e3s?.length) {
+    nodes.push(p(`Also updated: ${event.other_e3s.map((other) => `E3 ${other.e3}`).join(", ")}.`, "muted"));
+  }
+  const count = event.deadlines.length + event.effects.length;
+  const proofs = event.proofs?.length ?? 0;
+  const hint = [`${count} effect${count === 1 ? "" : "s"}`];
+  if (proofs) hint.unshift(`${proofs} proof${proofs === 1 ? "" : "s"}`);
+  nodes.push(section("step-details", "Step details", hint.join(" · "), () => stepDetails(event, log, fact)));
+  return nodes;
+}
+
+function stepDetails(event, log, fact) {
+  const reading = inspectionFor(event);
+  const input = el("section", "step-input");
+  input.append(el("h3", null, `Input · ${variantName(event.input.kind)}`));
+  if (event.input.from != null) input.append(p(`From op ${event.input.from}`, "muted"));
+  input.append(fact ? factValues(fact) : p(eventDetail(event.input)));
+  if (event.proofs?.length) input.append(proofList(event, reading));
+  input.append(payload("Input fields", async () => (await reading.result).input, "input-fields"));
+  const nodes = [input, stateBlock(event)];
+
+  const effects = el("section", "step-effects");
+  const count = event.deadlines.length + event.effects.length;
+  effects.append(el("h3", null, `Effects · ${count}`));
+  const values = async (i) => (await reading.result).effects[i];
+  if (event.deadlines.length) effects.append(effectList(event, event.deadlines, true, values));
+  if (event.effects.length) effects.append(effectList(event, event.effects, false, (i) => values(i + event.deadlines.length)));
+  if (!count) effects.append(p("No work requested.", "muted"));
+  nodes.push(effects);
+
+  const history = [p(event.summary), causeLine(event)];
   const reads = log?.reads ?? [];
   if (log && event.cause !== log.source.id) {
-    input.push(line("Its reader caught up with a fact logged by ", goto(log.source.id, `the chain at ${fmt(log.source.at)} s`), "."));
+    history.push(line("Its reader caught up with a fact logged by ", goto(log.source.id, `the chain at ${fmt(log.source.at)} s`), "."));
   }
   if (reads.length > 1) {
     const links = line("Reads of this chain fact: ");
@@ -335,62 +485,51 @@ function stepPanel(event) {
       if (i) links.append(", ");
       links.append(goto(read.id, `${operatorName(read.lane)} at ${fmt(read.at)} s`));
     });
-    input.push(links);
+    history.push(links);
   }
   if (event.admission) {
-    input.push(
+    history.push(
       p(
         `Before recording a peer's message, the node checks whether it can use it: ${ADMISSION_TEXT[event.admission] ?? event.admission}`,
       ),
     );
   }
   if (event.answers) {
-    input.push(p(`This answer finishes work the node recorded earlier (outbox entry ${event.answers}).`));
+    history.push(p(`This answer closes outbox entry ${event.answers}.`));
   }
-  nodes.push(section("input", "What came in", null, input));
-
-  const count = event.deadlines.length + event.effects.length;
-  const effects = [];
-  if (event.deadlines.length) {
-    effects.push(
-      p("A deadline had passed: every step applies those first.", "muted"),
-      effectList(event.deadlines, true),
-    );
-  }
-  if (event.effects.length) effects.push(effectList(event.effects, false));
-  if (!count) effects.push(p("It asked for no new work.", "muted"));
-  nodes.push(section("effects", "What it asked for and where it went", `${count}`, effects));
-
-  const engine = [
-    p(
-      `The node writes the input and its time in the journal. In the same write it records ${count ? `${count} request${count === 1 ? "" : "s"} for work in its outbox` : "that no new work was requested"}${event.answers ? ` and closes the request this input answers (${event.answers})` : ""}. Only after that write succeeds can new work start.`,
-    ),
-    p(
-      event.snapshot
-        ? "The same write saved a snapshot: a copy of the state at this step. A restart can start here."
-        : `A restart here would replay ${event.since_snapshot} recorded input${event.since_snapshot === 1 ? "" : "s"}${event.seq === event.since_snapshot ? " from the start" : " after the latest snapshot"}.`,
-      "muted",
-    ),
-  ];
-  if (event.stopped.length) {
-    engine.push(
-      p(
-        `This step made earlier work unnecessary. The node stopped these outbox entries: ${event.stopped.join(", ")}.`,
-      ),
-    );
-  }
-  nodes.push(section("engine", "What survives a restart", "engine notes", engine));
+  history.push(p(event.snapshot ? "Snapshot saved at this step." : `Entries since last snapshot or start: ${event.since_snapshot}.`));
+  if (event.stopped.length) history.push(p(`Closed because no longer owed: ${event.stopped.join(", ")}.`));
+  history.push(el("b", null, "Outbox after the step"), outboxList(event.outbox));
+  nodes.push(section("engine", "Explanation & journal", `entry ${event.seq}`, history));
   const links = [event.input.link];
   for (const effect of [...event.deadlines, ...event.effects]) links.push(effect.link);
   nodes.push(readMore(...links, BOOK.step, BOOK.commit));
   return nodes;
 }
 
-/// Inspect only the selected journal entry. Redrawing its panel shares the read; selecting
-/// another row or replaying a run cannot put an older answer in the new card.
-function stateBlock(event, e3 = view.inspection?.id === event.id ? view.inspection.e3 : event.e3) {
+/// The three parts of a step share a single historical read. The full state is fetched only
+/// when opened. A reply for an old selection cannot replace the new card.
+function inspectionFor(event, e3 = view.inspection?.id === event.id ? view.inspection.e3 : event.e3) {
+  if (view.inspection?.id === event.id && view.inspection.e3 === e3) return view.inspection;
+  const scope = e3 === null ? "" : `&e3=${e3}`;
+  const url = `api/inspect?event=${event.id}&run=${store.run}${scope}`;
+  const read = async (raw) => {
+    const reply = await world(`${url}&raw=${raw ? 1 : 0}`);
+    const data = await reply.json();
+    if (!reply.ok) throw new Error(data.error || "The journal could not be read.");
+    return data;
+  };
+  view.inspection = { id: event.id, e3, result: read(false), read, raw: false, full: null };
+  return view.inspection;
+}
+
+function stateBlock(event, e3 = inspectionFor(event).e3) {
+  const reading = inspectionFor(event, e3);
+  if (reading.card?.isConnected) return reading.card;
   const card = el("section", "state-card");
-  card.append(el("h3", null, `op ${event.lane} after this step`));
+  reading.card = card;
+  const heading = el("h3", null, e3 === null ? "Node state" : `E3 ${e3} state`);
+  card.append(heading);
   if (event.other_e3s?.length) {
     const label = el("label", null, "State for ");
     const select = el("select");
@@ -408,53 +547,33 @@ function stateBlock(event, e3 = view.inspection?.id === event.id ? view.inspecti
   }
   const loading = p("Reading its journal…", "muted");
   card.append(loading);
-  const scope = e3 === null ? "" : `&e3=${e3}`;
-  const url = `api/inspect?event=${event.id}&run=${store.run}${scope}`;
-  const read = async (raw) => {
-    const reply = await world(`${url}&raw=${raw ? 1 : 0}`);
-    const data = await reply.json();
-    if (!reply.ok) throw new Error(data.error || "The journal could not be read.");
-    return data;
-  };
-  if (view.inspection?.id !== event.id || view.inspection.e3 !== e3) {
-    view.inspection = { id: event.id, e3, result: read(false), raw: false, full: null };
-  }
-  const reading = view.inspection;
   reading.result.then((data) => {
     if (view.inspection !== reading || !card.isConnected) return;
     loading.remove();
-    const current = data.facts.filter((f) => f.name === "This node" || f.name === "It wakes up");
-    const holdings = data.facts.filter((f) => !current.includes(f));
-    const part = e3 === event.e3 ? event.part : stepFor(event, e3)?.handovers?.[0]?.part;
-    const stepNumber = part?.match(/^dkg-(\d)$/)?.[1];
-    const relevant = holdings.filter((f) => stepNumber
-      ? f.group === "dkg" && f.name.startsWith(`${stepNumber} · `)
-      : f.group === part || (f.group === "accusations" && part === "accusation"));
-    const held = (relevant.length ? relevant : holdings).slice(0, 2);
-    const rest = holdings.filter((f) => !held.includes(f));
-    const changed = data.facts.filter((f) => f.was !== null);
-    card.append(factList(current));
-    if (held.length) card.append(el("h4", null, "What it holds"), factList(held));
-    card.append(el("h4", null, "Still owed by this node"), outboxList(event.outbox));
-    card.append(el("h4", null, "Changed in this step"));
-    const changes = [
-      ...changed.map((f) => ({ ...f, note: f.was ? `Was: ${f.was}` : "New in this step" })),
-      ...data.removed.map((f) => ({ name: f.name, value: "No longer held", note: `Was: ${f.value}` })),
-    ];
-    const pending = new Set(event.outbox.map((entry) => entry.key));
-    const opened = [...event.deadlines, ...event.effects].filter((effect) => pending.has(effect.key));
-    const work = [];
-    if (opened.length) work.push(`${opened.length} new ${opened.length === 1 ? "request is" : "requests are"} still open`);
-    if (event.answers) work.push(`this answer closed entry ${event.answers}`);
-    if (event.stopped.length) work.push(`stopped work it no longer owes: ${event.stopped.join(", ")}`);
-    if (work.length) changes.push({ name: "Its outbox", value: work.join("; ") });
-    if (changes.length) {
-      card.append(factList(changes.slice(0, 3)));
-      if (changes.length > 3) card.append(section("more-changes", "Other changes", `${changes.length - 3}`, [factList(changes.slice(3))]));
-    } else {
-      card.append(p("None of these state facts changed.", "muted"));
+    if (e3 !== null) heading.append(" ", el("span", "stage-tag", data.stage ?? "Not held"));
+    const current = data.facts.find((f) => f.name === "This node");
+    const transition = el("dl", "kv transition");
+    if (current.was != null) {
+      transition.append(el("dt", null, "Before"), el("dd", null, current.was || "Not held"));
     }
-    if (rest.length) card.append(section("holdings", "Other facts it holds", `${rest.length}`, [factList(rest)]));
+    transition.append(el("dt", null, `Op ${event.lane} after`), el("dd", null, current.value));
+    card.append(transition);
+    const others = data.facts.filter((f) => f !== current);
+    const changed = [
+      ...others.filter((f) => f.was !== null),
+      ...data.removed.map((f) => ({ ...f, was: f.value, value: "No longer held" })),
+    ];
+    const handovers = stepFor(event, e3)?.handovers ?? [];
+    for (const handover of handovers) card.append(p(handover.words));
+    if (changed.length && current.was === null) {
+      // The node can stay in the same phase while a verdict, a roster or a deadline changes.
+      card.append(factList(changed.slice(0, 1)));
+      if (changed.length > 1) {
+        card.append(section("changes", "Other changed fields", String(changed.length - 1), [factList(changed.slice(1))]));
+      }
+    } else if (changed.length) {
+      card.append(section("changes", "Changed fields", String(changed.length), [factList(changed)]));
+    }
     const raw = el("button", "btn");
     raw.type = "button";
     const dump = el("div");
@@ -466,7 +585,7 @@ function stateBlock(event, e3 = view.inspection?.id === event.id ? view.inspecti
       if (!open) return;
       dump.append(p("Reading the raw state…", "muted"));
       try {
-        reading.full ??= read(true);
+        reading.full ??= reading.read(true);
         const { state } = await reading.full;
         if (reading.raw && card.isConnected) dump.replaceChildren(tree(state));
       } catch (error) {
@@ -479,13 +598,15 @@ function stateBlock(event, e3 = view.inspection?.id === event.id ? view.inspecti
     };
     raw.addEventListener("click", () => setRaw(!reading.raw));
     setRaw(reading.raw);
-    card.append(raw, dump);
+    card.append(section("holdings", "State after this entry", null, [factList(others), raw, dump]));
   }).catch((error) => {
     if (view.inspection !== reading || !card.isConnected) return;
     const retry = el("button", "btn", "Read the state again");
     retry.addEventListener("click", () => {
       view.inspection = null;
-      card.replaceWith(stateBlock(event, e3));
+      view.fields.clear();
+      view.panelKey = null;
+      renderPanel();
     });
     loading.remove();
     card.append(p(error.message), retry);
@@ -497,7 +618,7 @@ function factList(facts) {
   const list = el("dl", "state-facts");
   for (const fact of facts) {
     const value = el("dd", null, fact.value);
-    if (fact.note) value.append(el("small", null, fact.note));
+    if (fact.was != null) value.append(el("small", null, fact.was ? `Before: ${fact.was}` : "New in this step"));
     list.append(el("dt", null, fact.name), value);
   }
   return list;
@@ -505,6 +626,20 @@ function factList(facts) {
 
 function watchPanel() {
   const scenario = view.scenario;
+  const seen = view.observations.filter(Boolean);
+  const latest = store.byId.get(Math.max(0, ...seen));
+  const pending = scenario.watch.find((_, index) => !view.observations[index]);
+  return [
+    el("span", "eyebrow", "Watch for · E3 1"),
+    el("h2", null, scenario.title),
+    p(scenario.text, "lede"),
+    pending ? line(el("b", null, "Watch for: "), pending.text) : p("All observations recorded."),
+    latest && line("Latest: ", goto(latest.id, `${deliveryName(latest)} · ${operatorName(latest.lane)} at ${fmt(latest.at)} s`)),
+    section("checklist", "Scenario checklist", `${seen.length}/${scenario.watch.length}`, () => [watchList(scenario)]),
+  ];
+}
+
+function watchList(scenario) {
   const list = el("ol", "checklist");
   scenario.watch.forEach((item, index) => {
     const event = store.byId.get(view.observations[index]);
@@ -517,13 +652,7 @@ function watchPanel() {
     row.append(status, el("span", null, item.text), links);
     list.append(row);
   });
-  return [
-    el("span", "eyebrow", "Watch for · E3 1"),
-    el("h2", null, scenario.title),
-    p(scenario.text, "lede"),
-    p("A check appears when a delivery records it. Open the time for that row, or the book for the rule."),
-    list,
-  ];
+  return list;
 }
 
 const KEY_FIELDS =
@@ -562,15 +691,13 @@ function tree(text) {
 function loggedFacts(facts) {
   const rows = [];
   for (const fact of facts) {
-    const what = p(fact.phrase);
-    what.append(" ", codeTag(fact.name));
-    what.title = fact.detail;
+    const what = el("div", "logged-fact");
     const key = readKey(fact);
+    what.append(el("b", null, fact.name), factValues(fact), payload("Log fields", () => fact.value, `log-${key}`));
     const seen = store.logs.get(key).reads;
     const flying = store.flights.filter((f) => f.log && readKey(f) === key);
-    const items = [...seen.map((read) => read.item), ...flying.map((f) => f.id)];
     const reads = el("p", "fates");
-    reads.append(...fates(items, "Read by "));
+    reads.append(...fates(seen, flying, { chainReads: true }));
     const lanes = new Set([...seen, ...flying].map((e) => e.lane));
     const waiting = store.operators.filter((op) => !lanes.has(op.number)).map((op) => operatorName(op.number));
     if (waiting.length) reads.append(el("span", "sub", `Still to read it: ${waiting.join(", ")}`));
@@ -584,29 +711,38 @@ function txPanel(event) {
     return [
       el("h2", null, "The registry, at time 0"),
       p(event.summary, "story"),
-      p(
-        "Before any request, the chain lists the operators: each active, with its tickets, its own bond owner, and enabled; and the slashing manager and vote validity that each request snapshots. Every node builds its copy of the registry from these facts.",
-        "muted",
-      ),
-      section("facts", "Facts", `${event.facts.length}`, loggedFacts(event.facts)),
-      readMore(BOOK.registry),
+      section("facts", "Registry facts", `${event.facts.length}`, () => [
+        p("Each node builds its copy of the registry from these facts.", "muted"),
+        ...loggedFacts(event.facts), readMore(BOOK.registry),
+      ]),
     ];
   }
-  const nodes = header(`Chain · block ${fmt(event.at)}`, event);
-  const call = [p(`From ${event.from}: ${event.detail}.`), line("In the code: ", el("code", null, event.name))];
-  call.push(causeLine(event));
-  if (!event.accepted) {
-    call.push(
-      p(
-        "The node that sent it learns of this only by what the chain logs, or does not.",
-        "muted",
-      ),
-    );
+  const nodes = header(event.name, event);
+  const seed = event.facts.find((fact) => fact.value.SeedReady);
+  if (seed) nodes.push(factValues(seed));
+  if (event.state && event.before_stage !== event.state.stage) {
+    nodes.push(line("On chain: ", event.before_stage ?? "Not requested", " → ", event.state.stage));
   }
-  nodes.push(section("call", "The call", null, call));
-  if (event.facts.length) {
-    nodes.push(section("effects", "What the chain logged", `${event.facts.length}`, loggedFacts(event.facts)));
+  nodes.push(section("call-details", "Call details", `${event.facts.length} log${event.facts.length === 1 ? "" : "s"}`,
+    () => txDetails(event)));
+  return nodes;
+}
+
+function txDetails(event) {
+  const call = el("section", "step-input");
+  call.append(el("h3", null, `Call · ${event.from} → chain`), p(event.detail), payload("Call fields", () => event.call, "call-fields"));
+  const nodes = [call];
+  if (event.state) {
+    const state = el("section", "state-card");
+    const heading = el("h3", null, `E3 ${event.e3} on chain `);
+    heading.append(el("span", "stage-tag", event.state.stage));
+    state.append(heading);
+    if (event.before_stage !== event.state.stage) state.append(p(`Before: ${event.before_stage ?? "not requested"}`));
+    state.append(payload("Contract state after this call", () => event.state, "contract-fields"));
+    nodes.push(state);
   }
+  nodes.push(el("h3", null, `Chain logs · ${event.facts.length}`));
+  nodes.push(...(event.facts.length ? loggedFacts(event.facts) : [p("No chain log.", "muted")]));
   nodes.push(readMore(event.link, ...event.facts.map((fact) => fact.link), BOOK.chain));
   return nodes;
 }
@@ -616,58 +752,78 @@ function restartPanel(event) {
     `op ${event.lane} · ${event.why === "crash" ? "crash and restart" : "back up"}`,
     event,
   );
-  if (event.matches === true) {
-    nodes.push(
-      line(el("span", "pill ok", "same state"), " The rebuilt state equals the state it stopped in."),
-    );
-  } else if (event.matches === false) {
+  if (event.matches === false) {
     nodes.push(
       line(el("span", "pill bad", "different"), " The rebuilt state differs from the one it stopped in."),
     );
   }
-  if (event.abandoned.length) nodes.push(abandonedList(event.abandoned));
-  nodes.push(
-    section("recovered", "Recovered from the outbox", `${event.pending.length}`, [
-      outboxList(event.pending),
-      p(
-        `They wait: first the reader catches up with the chain, from the last log the machine applied (${event.catch_up} to read again now), because an E3 may have moved on. Then the node runs the effects it still owes and ends the others.`,
-        "muted",
-      ),
-    ]),
-  );
-  nodes.push(readMore(BOOK.restart, BOOK.crash));
+  nodes.push(section("recovery", "Recovery details", null, () => [
+    p(event.summary),
+    event.abandoned.length ? abandonedList(event.abandoned) : null,
+    el("b", null, `Recovered from the outbox · ${event.pending.length}`),
+    outboxList(event.pending),
+    p(`First its reader catches up with the chain (${event.catch_up} to read again). Then the node runs the effects it still owes.`),
+    readMore(BOOK.restart, BOOK.crash),
+  ]));
   return nodes;
 }
 
 function caughtUpPanel(event) {
   const nodes = header(`op ${event.lane} · caught up`, event);
-  nodes.push(
-    section("effects", "Still owed: run again", `${event.owed.length}`, [
-      event.owed.length ? effectList(event.owed, false) : p("None.", "muted"),
-    ]),
-    section("over", "No longer owed: ended", `${event.over.length}`, [
-      event.over.length ? effectList(event.over, false) : p("None.", "muted"),
-    ]),
+  nodes.push(section("recovery", "Recovery details", null, () => [
+    p(event.summary),
+    el("b", null, `Still owed: run again · ${event.owed.length}`),
+    event.owed.length ? effectList(event, event.owed, false) : p("None.", "muted"),
+    el("b", null, `No longer owed: ended · ${event.over.length}`),
+    event.over.length ? effectList(event, event.over, false) : p("None.", "muted"),
     readMore(BOOK.restart, BOOK.owed),
-  );
+  ]));
   return nodes;
 }
 
 // ---- The E3 -------------------------------------------------------------------------------
 
+function renderE3Picker() {
+  const picker = $("e3-picker");
+  picker.hidden = view.tab !== "e3" || store.chain.length < 2;
+  if (picker.hidden) return;
+  const select = $("focus");
+  // Request terms are fixed when the request lands. Leave the options alone during playback.
+  if (select.dataset.run !== String(store.run) || select.length !== store.chain.length) {
+    select.replaceChildren(...store.chain.map((r) => new Option(`E3 ${r.e3} · ${r.size}`, r.e3)));
+    select.dataset.run = String(store.run);
+  }
+  select.value = String(view.focus);
+}
+
 function e3Panel() {
   const request = focusRequest();
-  if (!request) return [el("h2", null, "No E3 yet"), p("Request one with + E3 in the chain's lane.", "lede")];
-  const terms = request.terms;
-  const nodes = [
-    el("h2", null, `E3 ${request.e3}`),
-    p(
-      `${request.size} committee: ${request.n} members, ${request.h} dealers in the roster, ${request.t + 1} shares needed to decrypt.`,
-      "lede",
-    ),
-  ];
-  // Each phase, how long it took and how it ended, then the E3's total under a rule.
+  if (!request) {
+    const queued = queuedRequest(runTarget());
+    return queued
+      ? [el("h2", null, `E3 ${queued.e3} · Request queued`), p(`The request is due on chain at ${fmt(queued.due)} s.`)]
+      : [el("h2", null, "No E3 yet"), p("Request one with + E3 in the chain's lane.")];
+  }
+  const status = {
+    Requested: "Operators submit tickets for a place on the committee.",
+    CommitteeFinalized: "The committee is making its public key.",
+    KeyPublished: "The public key is on chain. The committee is waiting for the encrypted result.",
+    CiphertextReady: "The committee is decrypting the result.",
+    Complete: request.plaintext_by ? `Op ${request.plaintext_by} published the plaintext.` : "The plaintext is on chain.",
+    Failed: request.failure_words ? `The E3 failed: ${request.failure_words}.` : "The chain marked the E3 as failed.",
+  };
   const { rows, total } = phaseRows(request);
+  return [
+    el("h2", null, `E3 ${request.e3} · ${phaseOf(request).label}`),
+    stageBar(request),
+    p(status[request.stage]),
+    section("timeline", "Phase timeline", total.took, () => phaseTimeline(rows, total)),
+    section("committee", "Committee", `${request.committee.length} of ${request.n} seats`, () => committeeDetails(request)),
+    section("terms", "Request terms", request.size, () => [requestTerms(request), readMore(BOOK.stages, BOOK.leaving)]),
+  ];
+}
+
+function phaseTimeline(rows, total) {
   const phase = (row, kind) => {
     const node = el("div", `${kind} ${row.state}`);
     const took = el("span", "took", row.took ?? "—");
@@ -677,7 +833,10 @@ function e3Panel() {
   };
   const timeline = el("div", "timeline");
   timeline.append(...rows.map((row) => phase(row, "phase")));
-  nodes.push(timeline, phase(total, "phase total"));
+  return [timeline, phase(total, "phase total")];
+}
+
+function committeeDetails(request) {
   const parties = el("div", "parties");
   if (request.committee.length) {
     request.committee.forEach((number, party) => {
@@ -703,23 +862,16 @@ function e3Panel() {
       : "No ticket yet.";
     parties.append(p(`Not chosen yet. ${tickets}`, "muted"));
   }
-  nodes.push(section("committee", "The committee", `${request.committee.length || "—"}`, [parties]));
-  const terms_ = el("dl", "kv");
-  const dd = (term, value) => terms_.append(el("dt", null, term), el("dd", null, value));
-  dd("Tickets", `until ${seconds(terms.tickets)} after the request`);
-  dd("DKG window", `${seconds(terms.dkg)} after the ticket deadline`);
-  dd("Computation", terms.compute === null ? "never: the E3 times out" : `${seconds(terms.compute)} after the key`);
-  dd("Ciphertext due", `${seconds(terms.compute_window)} after the key`);
-  dd("Plaintext due", `${seconds(terms.decryption_window)} after the ciphertext`);
-  nodes.push(section("terms", "Its terms", null, [terms_]));
-  nodes.push(
+  const nodes = [
+    p(`${request.size} committee: ${request.n} members, ${request.h} dealers in the roster, ${request.t + 1} shares needed to decrypt.`),
+    parties,
     p(
       request.holders.length
         ? `Still held by ${request.holders.map((n) => `op ${n}`).join(", ")}.`
-        : "No node holds it any more.",
+        : "No node currently holds it.",
       "muted",
     ),
-  );
+  ];
   const first = request.committee[0];
   const handovers = [
     ["key", request.key_by],
@@ -732,54 +884,113 @@ function e3Panel() {
       ),
     );
   }
-  nodes.push(readMore(BOOK.stages, handovers.length ? BOOK.failover : null, BOOK.leaving));
+  if (handovers.length) nodes.push(readMore(BOOK.failover));
   return nodes;
 }
 
-// ---- In flight ----------------------------------------------------------------------------
+function requestTerms(request) {
+  const { terms } = request;
+  const list = el("dl", "kv");
+  const add = (name, value) => list.append(el("dt", null, name), el("dd", null, value));
+  add("Tickets", `until ${seconds(terms.tickets)} after the request`);
+  add("DKG window", `${seconds(terms.dkg)} after the ticket deadline`);
+  add("Computation", terms.compute === null ? "never: the E3 times out" : `${seconds(terms.compute)} after the key`);
+  add("Ciphertext due", `${seconds(terms.compute_window)} after the key`);
+  add("Plaintext due", `${seconds(terms.decryption_window)} after the ciphertext`);
+  return list;
+}
 
-function flightPanel() {
-  const nodes = [];
-  const picked = store.flights.find((f) => f.id === view.selectedFlight);
-  const bar = el("div", "action-bar");
-  if (picked) {
-    const what = el("div", "what");
-    what.append(
-      el("b", null, flightText(picked)),
-      ` → ${operatorName(picked.lane)}, due ${fmt(picked.due)}`,
-    );
-    what.title = `${picked.name}: ${picked.detail}`;
-    bar.append(what);
-    if (picked.actions.length) bar.append(flightActions(picked));
-    else bar.append(p("Nothing to do with this one: it is the node's own.", "muted"));
-  } else {
-    bar.append(
-      p(
-        "Pick one below to hurry, delay, duplicate or drop it. The first is delivered next.",
-        "muted",
-      ),
-    );
+// ---- The delivery queue -------------------------------------------------------------------
+
+function renderFlightPanel(panel) {
+  const last = store.events.findLast((event) => !event.setup && event.item != null);
+  const outcome = ["lost", "refused"].includes(last?.type) ? ` (${last.type})` : "";
+  const lastLink = last && line(
+    "Last recorded delivery: ",
+    goto(last.id, `${deliveryName(last)} · ${operatorName(last.lane)} at ${fmt(last.at)} s${outcome}`),
+  );
+  const next = store.flights[0];
+  if (!next) {
+    panel.replaceChildren(el("h2", null, "Delivery queue"), p("Nothing is waiting."));
+    if (lastLink) panel.append(lastLink);
+    return;
   }
-  nodes.push(el("h2", null, `In flight (${fmt(store.flights.length)})`), bar);
+  const picked = store.flights.find((f) => f.id === view.selectedFlight) ?? next;
+  const key = `${store.run}:${picked.id}`;
+  let bar = panel.querySelector(".action-bar");
+  if (bar?.dataset.item !== key) {
+    bar = el("section", "action-bar");
+    bar.tabIndex = -1;
+    bar.dataset.item = key;
+    const preview = el("p");
+    preview.id = "queue-next";
+    const list = el("div");
+    list.id = "queue-list";
+    panel.replaceChildren(el("h2", null, "Delivery queue"), preview, bar, deliveryDetails(picked), list);
+  }
+  const preview = $("queue-next");
+  preview.hidden = picked === next;
+  if (!preview.hidden) {
+    const link = el("button", "goto", nextDelivery(next));
+    link.type = "button";
+    link.addEventListener("click", () => showFlight(next.id));
+    preview.replaceChildren("Step will deliver: ", link);
+  }
+  bar.replaceChildren(
+    el("span", "eyebrow", picked === next ? "Next delivery" : "Selected delivery"),
+    el("b", null, `${deliveryName(picked)} · ${fmt(picked.due)} s`),
+    p(flightRoute(picked)),
+  );
+  // Keep the open controls mounted. A fetch can change its outcome, or lose its Fail action.
+  const words = panel.querySelector(".flight-words");
+  if (words) words.textContent = picked.words;
+  for (const button of panel.querySelectorAll("[data-flight-action]")) {
+    button.hidden = !picked.actions.includes(button.dataset.flightAction);
+  }
+  $("queue-list").replaceChildren(section("queue-list", "All queued deliveries", fmt(store.flights.length),
+    () => [lastLink, ...flightList(picked)]));
+}
+
+function deliveryDetails(picked) {
+  const hint = picked.actions.length ? "timing & controls" : null;
+  return section("delivery-details", "Delivery details", hint, () => {
+    const current = store.flights.find((f) => f.id === picked.id);
+    const source = store.byId.get(picked.cause);
+    const queued = `Queued at ${fmt(picked.sent)} s`;
+    const when = source ? line(queued, " by ", goto(source.id, deliveryName(source))) : p(queued);
+    const info = [p(current.words, "flight-words"), when];
+    if (current.actions.length) info.push(flightActions(current));
+    else if (picked.kind === "chain") info.push(p("Chain reads stay in log order.", "muted"));
+    return info;
+  });
+}
+
+function flightList(picked) {
   const list = el("div", "flights");
-  for (const flight of store.flights.slice(0, 300)) {
+  for (const flight of store.flights.slice(0, view.queueLimit)) {
     const row = el("button", "flight-row");
     row.type = "button";
-    if (flight.id === view.selectedFlight) row.classList.add("selected");
+    row.setAttribute("aria-pressed", String(flight === picked));
+    if (flight === picked) row.classList.add("selected");
     const what = el("span");
-    what.append(el("b", null, flightText(flight)), ` → ${operatorName(flight.lane)}`);
-    row.append(el("span", "muted", `@ ${fmt(flight.due)}`), what);
-    row.addEventListener("click", () => {
-      view.selectedFlight = flight.id === view.selectedFlight ? null : flight.id;
-      renderPanel();
-      renderBand(false);
-      drawPending();
-    });
+    what.append(el("b", null, deliveryName(flight)), el("small", null, flightRoute(flight)));
+    const when = el("span", "due", `${fmt(flight.due)} s`);
+    if (flight === store.flights[0]) when.prepend(el("small", null, "NEXT"));
+    row.append(when, what);
+    row.addEventListener("click", () => showFlight(flight.id));
     list.append(row);
   }
-  nodes.push(list);
-  if (store.flights.length > 300) {
-    nodes.push(p(`… and ${fmt(store.flights.length - 300)} more.`, "muted"));
+  const nodes = [list];
+  if (store.flights.length > view.queueLimit) {
+    const more = el("button", "btn", "Show more deliveries");
+    more.type = "button";
+    more.addEventListener("click", () => {
+      const firstAdded = view.queueLimit;
+      view.queueLimit += 100;
+      renderPanel();
+      $("queue-list").querySelectorAll(".flight-row")[firstAdded].focus();
+    });
+    nodes.push(more);
   }
   return nodes;
 }

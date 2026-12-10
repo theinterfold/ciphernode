@@ -518,11 +518,14 @@ and on the blob store, never on each other and never on the engine.
 In the playground:
 
 - [A quiet E3](https://theinterfold.github.io/ciphernode/playground/#scenario/quiet): step, and
-  select an operator's row. The inspector shows what the input changed, what the node still owes,
-  and what it expects next. Open **What survives a restart** for the journal and the outbox.
+  select an operator's row for its outcome. Open **Step details** for the input, the E3 state at
+  that entry and its effects. **Explanation & journal** shows whether that entry saved a snapshot
+  and what was left in the outbox.
 - [Crash the aggregator in the middle of the DKG](https://theinterfold.github.io/ciphernode/playground/#scenario/aggregator-crash):
   a member crashes while it deals its shares. It replays its journal, catches up with the chain, and
   runs its outbox again.
+- If you take an operator down, **Step** names each chain read that comes due while it is offline.
+  There is no journal entry for that read until the operator starts again and catches up.
 
 In the tests, where each name states its rule:
 

@@ -132,6 +132,7 @@ const BOOK = {
   sim: ["07-operating-and-testing", "the-simulator", "7 · The simulator"],
   proving: ["04-the-cryptography", "proving-is-slow-and-large", "4 · Proving is slow and large"],
   clock: ["03-the-protocol", "the-clock", "3 · The clock"],
+  trace: ["appendix-e-one-e3", "party-0-a-roster-member-and-the-aggregator", "E · Party 0, step by step"],
   fails: ["03-the-protocol", "when-the-chain-fails-an-e3", "3 · When the chain fails an E3"],
   voters: ["03-the-protocol", "the-voters", "3 · The voters"],
   expulsion: ["03-the-protocol", "expulsion", "3 · Expulsion"],
@@ -166,6 +167,8 @@ const store = {
   byId: new Map(),
   /// The event that delivered each item.
   consumer: new Map(),
+  /// Deliveries by the row that scheduled them, including timers, losses and manual duplicates.
+  children: new Map(),
   /// Each chain fact and the steps that read it, regardless of board folds or reader restarts.
   logs: new Map(),
 };
@@ -175,6 +178,7 @@ const view = {
   /// An E3 requested from the page and not on chain yet.
   awaiting: null,
   selected: null,
+  proof: null,
   tab: "step",
   rows: [],
   rowOf: new Map(),
@@ -183,6 +187,9 @@ const view = {
   reads: new Map(),
   folded: new Set(),
   openReads: new Set(),
+  expandedSteps: new Set(),
+  /// The end of an expanded effect's branch, where its delivery wires begin.
+  effectPoints: new Map(),
   height: 0,
   width: 0,
   laneW: 170,
@@ -195,8 +202,11 @@ const view = {
   speed: 2,
   seenFlights: new Set(),
   selectedFlight: null,
+  queueLimit: 100,
   panelKey: null,
   inspection: null,
+  /// Immutable field disclosures for the selected entry, including any open nested values.
+  fields: new Map(),
   /// The inspector's sections that are open.
   sections: new Set(),
   scenario: null,
@@ -259,6 +269,8 @@ function goto(id, text) {
 let toastTimer = null;
 function toast(text, error = false) {
   const node = $("toast");
+  const host = $("share").open ? $("share") : $("masthead");
+  if (node.parentElement !== host) host.append(node);
   node.textContent = text;
   node.classList.toggle("error", error);
   node.hidden = false;
@@ -286,7 +298,7 @@ function send(command, options = {}) {
 let busy = 0;
 let busyTimer = null;
 
-/// A command that takes a while says so where the next delivery is shown: a Small committee's
+/// A command that takes a while says so beside the board's clock: a Small committee's
 /// run to its key is thousands of steps.
 function working(on) {
   busy += on ? 1 : -1;
@@ -295,7 +307,6 @@ function working(on) {
     busyTimer = setTimeout(() => {
       document.body.classList.add("busy");
       renderControls();
-      $("next").textContent = "working…";
     }, 300);
   } else if (document.body.classList.contains("busy")) {
     document.body.classList.remove("busy");
@@ -303,7 +314,7 @@ function working(on) {
   }
 }
 
-/// A command has been running long enough to say so: the console waits for it.
+/// A command has been running long enough to say so: playback waits for it.
 function blocked() {
   return document.body.classList.contains("busy");
 }
@@ -335,6 +346,10 @@ async function deliver(command, { animate = false, quiet = false, run = store.ru
     return null;
   }
   if (!reply.ok) failures += 1;
+  // A debug server can still be running the previous binary while serving this page's new JS.
+  if (command.op === "step" && command.count === 1 && reply.ran?.steps === 1) {
+    reply.stepped ??= store.flights[0];
+  }
   if (reply.state) absorb(reply.state, animate);
   if (!reply.ok && !quiet) toast(reply.error ?? "That did not work.", true);
   return reply;
@@ -358,16 +373,23 @@ function absorb(state, animate) {
     store.events = [];
     store.byId.clear();
     store.consumer.clear();
+    store.children.clear();
     store.logs.clear();
     view.selected = null;
+    view.proof = null;
+    view.tab = "step";
     view.focus = null;
     view.awaiting = null;
     view.seenFlights.clear();
     view.selectedFlight = null;
     view.inspection = null;
+    view.fields.clear();
+    view.sections.clear();
     view.panelKey = null;
     view.folded.clear();
     view.openReads.clear();
+    view.expandedSteps.clear();
+    view.queueLimit = 100;
     view.scenario = null;
     view.observations = [];
     closePopover();
@@ -389,20 +411,27 @@ function absorb(state, animate) {
     if (store.byId.has(event.id)) continue;
     store.events.push(event);
     store.byId.set(event.id, event);
+    if (event.cause != null) {
+      if (!store.children.has(event.cause)) store.children.set(event.cause, []);
+      store.children.get(event.cause).push(event.id);
+    }
     if (event.item !== null && event.item !== undefined) store.consumer.set(event.item, event.id);
     if (event.type === "tx") {
       for (const fact of event.facts) store.logs.set(readKey(fact), { source: event, reads: [] });
     } else if (event.log) {
-      store.logs.get(readKey(event)).reads.push(event);
+      const key = readKey(event);
+      const log = store.logs.get(key);
+      if (!log.reads.length) view.openReads.add(key);
+      log.reads.push(event);
     }
     added.push(event);
   }
   observe(added);
   const focus = view.focus;
   // An E3 just requested gets the focus once its request is on chain.
-  if (view.awaiting !== null && store.chain.some((r) => r.e3 === view.awaiting)) {
-    view.focus = view.awaiting;
-    view.awaiting = null;
+  if (view.awaiting !== null && !queuedRequest(view.awaiting)) {
+    if (store.chain.some((r) => r.e3 === view.awaiting)) view.focus = view.awaiting;
+    view.awaiting = null; // The request landed or was dropped.
   }
   if (view.focus === null || !store.chain.some((r) => r.e3 === view.focus)) {
     view.focus = store.chain.length ? store.chain[store.chain.length - 1].e3 : null;
@@ -432,15 +461,6 @@ function focusRequest() {
   return store.chain.find((request) => request.e3 === view.focus) ?? null;
 }
 
-/// The operators in lane order: the focused E3's committee in party order, then the others.
-function laneOrder() {
-  const numbers = store.operators.map((op) => op.number);
-  const request = focusRequest();
-  if (prefs.view.order !== "party" || !request || !request.committee.length) return numbers;
-  const members = request.committee.filter((n) => numbers.includes(n));
-  return [...members, ...numbers.filter((n) => !members.includes(n))];
-}
-
 function laneIndex(lane) {
   if (lane === 0) return 0;
   const index = view.order.indexOf(lane);
@@ -454,7 +474,8 @@ function laneX(lane) {
 /// Fits the lanes to the board. Whether the geometry or the lane order changed.
 function layout() {
   const board = $("board");
-  const order = laneOrder();
+  // Each operator keeps its column when a committee is finalized or the focused E3 changes.
+  const order = store.operators.map((op) => op.number).sort((a, b) => a - b);
   const lanes = order.length + 1;
   const available = board.clientWidth - TIME_W;
   // Leave room for the mark, its gap and the margins when bringing the label into view.
@@ -611,7 +632,7 @@ function idleTick(event) {
 }
 
 function visible(event) {
-  if (event.setup) return event.type === "tx";
+  if (event.setup) return event.type === "tx" || prefs.view.registry;
   if (!prefs.view.refused && event.type === "refused") return false;
   if (!prefs.view.ticks && idleTick(event)) return false;
   return true;
@@ -634,6 +655,7 @@ function renderRows() {
   view.rowEls.clear();
   view.parts.clear();
   view.reads.clear();
+  view.effectPoints.clear();
   view.height = 0;
   view.lastTime = null;
   $("rows").replaceChildren();
@@ -663,7 +685,18 @@ function foldHeading(fragment, key, read, event) {
   const title = read ? event.input.name : PART_NAMES[event.part];
   const scope = !read && event.e3 !== null ? `E3 ${event.e3} · ` : "";
   const count = el("span", "fold-count");
-  button.append(el("b", null, scope + title), count);
+  const controls = el("div", "fold-controls");
+  row.append(el("span", "t", fmt(event.at)), controls);
+  if (read) {
+    const inspect = goto(event.id, title);
+    inspect.classList.add("read-title");
+    inspect.title = `Inspect ${operatorName(event.lane)}'s read of ${title}`;
+    controls.append(inspect);
+    button.setAttribute("aria-label", `${open ? "Fold" : "Show"} reads of ${title}`);
+  } else {
+    button.append(el("b", null, scope + title));
+  }
+  button.append(count);
   button.addEventListener("click", () => {
     const state = read ? view.openReads : view.folded;
     if (state.has(key)) state.delete(key);
@@ -674,7 +707,7 @@ function foldHeading(fragment, key, read, event) {
     $("board").scrollTop += next.row.getBoundingClientRect().top - y;
     next.button.focus({ preventScroll: true });
   });
-  row.append(el("span", "t", fmt(event.at)), button);
+  controls.append(button);
   fragment.append(row);
   const heading = { row, button, count, top: view.height, n: 0, first: event };
   if (read && open) {
@@ -686,7 +719,7 @@ function foldHeading(fragment, key, read, event) {
       if (jump.value) select(Number(jump.value), { scroll: true });
       jump.value = "";
     });
-    row.append(jump);
+    controls.append(jump);
     heading.jump = jump;
   }
   view.height += view.rowH;
@@ -747,11 +780,16 @@ function appendRows(events, animate) {
     view.rowEls.set(event.id, row);
     fragment.append(row);
     view.height = top + view.rowH;
-    const wire = wireFor(event);
-    if (wire) {
-      wires.append(wire);
-      if (animate) fresh.push(wire);
+    const parents = sources(event);
+    if (parents.has(view.selected)) row.classList.add("related");
+    for (const source of parents) {
+      const wire = wireFor(event, source);
+      if (wire) {
+        wires.append(wire);
+        if (animate) fresh.push(wire);
+      }
     }
+    if (view.expandedSteps.has(event.id)) appendStepBranches(event, fragment, wires);
   }
   $("rows").append(fragment);
   size();
@@ -789,6 +827,17 @@ function markClass(event) {
   }
 }
 
+/// A Shares announcement, a fetched Shares message and an answer from the signer are distinct
+/// inputs. Use the same names at both ends of a wire and while a delivery is still queued.
+function deliveryName(event) {
+  const label = event.input ?? event;
+  const kind = label.input_kind ?? label.kind;
+  if (["announced", "peer", "signed", "fetched", "fetch_failed"].includes(kind)) {
+    return `${variantName(kind)} ${label.name}`;
+  }
+  return label.name ?? variantName(event.type);
+}
+
 function rowElement(event, top, newTime, fresh) {
   const row = el("div", "row");
   row.style.top = `${top}px`;
@@ -803,21 +852,94 @@ function rowElement(event, top, newTime, fresh) {
   const kind = event.type === "step" ? event.input.kind : event.type;
   mark.setAttribute("role", "img");
   mark.setAttribute("aria-label", `${operatorName(event.lane)}: ${variantName(kind)}`);
-  const name = event.input?.name ?? event.name ?? variantName(event.type);
-  const label = el("span", "label", name);
+  const name = deliveryName(event);
+  const label = el("button", "label", name);
+  label.type = "button";
+  label.setAttribute("aria-label", `${name} · ${operatorName(event.lane)} at ${fmt(event.at)} s`);
+  const expands = event.type === "step" && (event.proofs?.length || event.deadlines.length || event.effects.length);
   const right = view.width - x;
-  const left = x - TIME_W;
-  if (right >= left || right > 300) {
-    label.style.left = `${x + 12}px`;
-    label.style.maxWidth = `min(${right - 20}px, var(--label-room))`;
-  } else {
-    label.classList.add("end");
-    label.style.right = `${right + 12}px`;
-    label.style.maxWidth = `min(${left - 20}px, var(--label-room))`;
+  const onRight = right >= x - TIME_W || right > 300;
+  const side = onRight ? "left" : "right";
+  const start = onRight ? x : right;
+  const room = onRight ? right : x - TIME_W;
+  row.append(time, mark);
+  if (expands) {
+    const open = view.expandedSteps.has(event.id);
+    const toggle = el("button", "branch-toggle", open ? "▾" : "▸");
+    toggle.type = "button";
+    toggle.style[side] = `${start + 6}px`;
+    toggle.setAttribute("aria-expanded", String(open));
+    const contents = event.proofs?.length ? "proofs and effects" : "effects";
+    toggle.title = `${open ? "Hide" : "Show"} ${contents} for ${name} · ${operatorName(event.lane)}`;
+    toggle.setAttribute("aria-label", toggle.title);
+    toggle.addEventListener("click", (click) => {
+      click.stopPropagation();
+      if (open) view.expandedSteps.delete(event.id);
+      else view.expandedSteps.add(event.id);
+      renderRows();
+      select(event.id);
+      view.rowEls.get(event.id).querySelector(".branch-toggle").focus({ preventScroll: true });
+    });
+    row.append(toggle);
   }
-  row.append(time, mark, label);
+  const gap = expands ? 28 : 12;
+  label.classList.toggle("end", !onRight);
+  label.style[side] = `${start + gap}px`;
+  label.style.maxWidth = `min(${room - gap - 8}px, var(--label-room))`;
+  row.append(label);
   row.addEventListener("click", () => select(event.id));
   return row;
+}
+
+/// Local branches belong to the parent journal entry. They have no clock, event ID or queue item
+/// of their own. An effect that dispatched work is the origin of the wire to its actual delivery.
+function appendStepBranches(event, fragment, wires) {
+  const parent = point(view.rows[view.rowOf.get(event.id)]);
+  const side = parent.x + 300 < view.width ? 1 : -1;
+  const branch = (kind, text, target) => {
+    const tip = { x: parent.x + side * 18, y: view.height + view.rowH / 2 };
+    const button = el("button", `branch-label ${kind}`);
+    button.type = "button";
+    button.textContent = text;
+    button.title = `${text} · inspect in this journal entry`;
+    button.style.top = `${view.height}px`;
+    button.style[side === 1 ? "left" : "right"] = `${(side === 1 ? tip.x : view.width - tip.x) + 10}px`;
+    button.style.maxWidth = `${(side === 1 ? view.width - tip.x : tip.x - TIME_W) - 12}px`;
+    button.addEventListener("click", () => inspectBranch(event, target));
+    fragment.append(button);
+    view.height += view.rowH;
+    return tip;
+  };
+  const connect = (kind, path) => {
+    const wire = svg("path", `wire ${kind} local-branch`);
+    wire.setAttribute("d", path);
+    wire.dataset.from = event.id;
+    if (event.id === view.selected) wire.classList.add("hot");
+    wires.append(wire);
+  };
+  const stem = (tip) => `M${parent.x},${parent.y} V${tip.y} H${tip.x}`;
+  const forSigning = [];
+  for (const [i, proof] of (event.proofs ?? []).entries()) {
+    const tip = branch("proof", `${proof.name} · ${proof.subject}`, `proof-${event.id}-${i}`);
+    connect("job", stem(tip));
+    if (proof.sign_index != null) forSigning.push(tip);
+  }
+  const signing = event.effects.find((effect) => effect.kind === "sign" && effect.e3 === event.e3);
+  for (const effect of [...event.deadlines, ...event.effects]) {
+    const text = [labelCode(effect), effect.detail].filter(Boolean).join(" · ");
+    const tip = branch("effect-branch", text, `effect-${effect.key}`);
+    connect("other", stem(tip));
+    if (effect.kind === "gossip") {
+      view.effectPoints.set(`${event.id}:${effect.key}`, tip);
+    } else {
+      for (const id of effect.items) view.effectPoints.set(id, tip);
+    }
+    if (effect === signing) {
+      for (const p of forSigning) {
+        connect("signature", `M${p.x},${p.y} h${side * 5} V${tip.y} H${tip.x}`);
+      }
+    }
+  }
 }
 
 /// The playground's snake_case tags as the code spells them: `fetch_blobs` is `FetchBlobs`.
@@ -866,16 +988,28 @@ function curve(a, b) {
   return `M${a.x},${a.y} C${a.x},${a.y + dy * 0.55} ${b.x},${b.y - dy * 0.45} ${b.x},${b.y}`;
 }
 
-function wireFor(event) {
-  if (event.cause === null || event.cause === undefined) return null;
-  const from = view.rowOf.get(event.cause);
+function sources(event) {
+  const ids = new Set();
+  if (event.cause != null) ids.add(event.cause);
+  if (event.log) ids.add(store.logs.get(readKey(event)).source.id);
+  return ids;
+}
+
+function wireStart(row, item, gossipKey) {
+  const key = gossipKey == null ? item : `${row.event.id}:${gossipKey}`;
+  return view.effectPoints.get(key) ?? point(row);
+}
+
+function wireFor(event, source) {
+  const from = view.rowOf.get(source);
   const to = view.rowOf.get(event.id);
   if (from === undefined || to === undefined) return null;
   const path = svg("path", `wire ${wireKind(event)}`);
-  path.setAttribute("d", curve(point(view.rows[from]), point(view.rows[to])));
-  path.dataset.from = event.cause;
+  const start = wireStart(view.rows[from], event.item, event.gossip_key);
+  path.setAttribute("d", curve(start, point(view.rows[to])));
+  path.dataset.from = source;
   path.dataset.to = event.id;
-  if (event.cause === view.selected || event.id === view.selected) path.classList.add("hot");
+  if (source === view.selected || event.id === view.selected) path.classList.add("hot");
   return path;
 }
 
@@ -893,32 +1027,26 @@ const FLIGHT_WIRE = {
   setting: "other",
 };
 
-/// With more than this in flight, as in a Small committee's DKG, only the selected row's dashed
-/// wires are drawn: hundreds at once hide the rows.
-const PENDING_WIRES = 80;
-
-/// Dashed wires for what is still in flight: from the row that sent it to the foot of its lane.
+/// A pending wire ends at the foot of its destination lane. A catch-up read also links back to
+/// the same confirmed log that its peers read, even when a restart queued the delivery.
 function drawPending() {
   const group = $("wires").querySelector(".pending");
   if (!group) return;
   const bottom = view.height + 14;
-  const crowded = store.flights.length > PENDING_WIRES;
   const paths = [];
   for (const flight of store.flights) {
-    if (flight.cause === null || flight.cause === undefined) continue;
-    if (crowded && flight.cause !== view.selected && flight.id !== view.selectedFlight) continue;
-    const from = view.rowOf.get(flight.cause);
-    if (from === undefined) continue;
-    const a = point(view.rows[from]);
-    const b = { x: laneX(flight.lane), y: bottom };
-    const path = svg("path", `wire pending ${FLIGHT_WIRE[flight.kind] ?? "other"}`);
-    path.setAttribute("d", curve(a, b));
-    path.dataset.from = flight.cause;
-    path.dataset.flight = flight.id;
-    if (flight.cause === view.selected || flight.id === view.selectedFlight) {
-      path.classList.add("hot");
+    for (const source of sources(flight)) {
+      const from = view.rowOf.get(source);
+      if (from === undefined) continue;
+      const a = wireStart(view.rows[from], flight.id, flight.gossip_key);
+      const b = { x: laneX(flight.lane), y: bottom };
+      const path = svg("path", `wire pending ${FLIGHT_WIRE[flight.kind] ?? "other"}`);
+      path.setAttribute("d", curve(a, b));
+      path.dataset.from = source;
+      path.dataset.flight = flight.id;
+      if (source === view.selected || flight.id === view.selectedFlight) path.classList.add("hot");
+      paths.push(path);
     }
-    paths.push(path);
   }
   group.replaceChildren(...paths);
 }
@@ -963,15 +1091,11 @@ function travel(path) {
 
 /// The events that delivered what `event` sent.
 function consequences(event) {
-  const items = [];
-  if (event.type === "step") {
-    for (const effect of [...event.deadlines, ...event.effects]) items.push(...effect.items);
-  } else if (event.type === "tx") {
-    return event.facts.flatMap((fact) => store.logs.get(readKey(fact)).reads.map((read) => read.id));
-  } else if (event.type === "caught_up") {
-    for (const effect of event.owed) items.push(...effect.items);
+  const ids = new Set(store.children.get(event.id));
+  for (const fact of event.facts ?? []) {
+    for (const read of store.logs.get(readKey(fact)).reads) ids.add(read.id);
   }
-  return items.map((item) => store.consumer.get(item)).filter((id) => id !== undefined);
+  return [...ids];
 }
 
 function select(id, { scroll = false, tab = "step" } = {}) {
@@ -983,7 +1107,11 @@ function select(id, { scroll = false, tab = "step" } = {}) {
     view.folded.delete(partKey(event));
     if (event.log) view.openReads.add(readKey(event));
   }
-  if (view.selected !== id) view.inspection = null;
+  if (view.selected !== id) {
+    view.proof = null;
+    view.inspection = null;
+    view.fields.clear();
+  }
   view.selected = id;
   if (tab && view.tab !== tab) {
     view.tab = tab;
@@ -1017,7 +1145,7 @@ function markSelection() {
   }
   const id = view.selected;
   $("board").classList.toggle("focused", id !== null);
-  for (const wire of $("wires").querySelectorAll(".wire")) {
+  for (const wire of $("wires").querySelectorAll(".settled .wire")) {
     const hot =
       id !== null && (Number(wire.dataset.from) === id || Number(wire.dataset.to) === id);
     wire.classList.toggle("hot", hot);
@@ -1025,7 +1153,7 @@ function markSelection() {
   const event = store.byId.get(id);
   if (!event) return;
   view.rowEls.get(id)?.classList.add("selected");
-  for (const other of [event.cause, ...consequences(event)]) {
+  for (const other of [...sources(event), ...consequences(event)]) {
     view.rowEls.get(other)?.classList.add("related");
   }
 }
@@ -1047,7 +1175,10 @@ function renderHeads() {
   const heads = $("heads");
   heads.style.width = `${view.width}px`;
   const corner = el("div", "corner");
-  corner.append(el("span", "eyebrow", "time"));
+  const now = el("div", "current-time", `${fmt(store.now)} s`);
+  now.setAttribute("role", "timer");
+  now.setAttribute("aria-label", "Virtual time");
+  corner.append(el("span", "eyebrow", "time"), now, el("small", "work-status", "Working…"));
   const selectedLane = store.byId.get(view.selected)?.lane;
   const operators = view.order
     .map((number) => store.operators.find((op) => op.number === number))
@@ -1060,7 +1191,7 @@ function renderHeads() {
 }
 
 /// The places on a node's track, and the part of the E3 each belongs to.
-const TRACK = ["ticket", "encryption key", "dealt shares", "roster", "key shares", "decryption", "done"];
+const TRACK = ["ticket", "encryption key", "dealt shares", "roster", "secret key share and share of the public key", "decryption", "done"];
 const PARTS = { selection: [0, 0], dkg: [1, 4], decryption: [5, 5], end: [6, 6] };
 
 /// A row of segments: those before `from` done, those from `from` to `to` current (or failed),
@@ -1088,8 +1219,7 @@ function phaseOf(request) {
   return { reached, current, failed, label };
 }
 
-/// An E3's phases, each with how long it took and how it ended, then its total: the rows of the
-/// E3 tab's timeline, and the lines of the stage key's tooltip.
+/// The E3 timeline: how long each phase took, how it ended and the total.
 function phaseRows(request) {
   const { reached, current, failed } = phaseOf(request);
   const failedAt = reached.get("Failed");
@@ -1252,11 +1382,6 @@ function operatorCard(op, selected) {
   role.title = words;
   card.append(head, role, ...whereabouts(op, request, mine));
 
-  const deadline = op.next_deadline !== null ? ` · wakes at ${fmt(op.next_deadline)} s` : "";
-  const meta = el("div", "node-meta", `step ${op.steps} · owes ${op.outbox.length}${deadline}`);
-  meta.title = `${op.steps} steps journaled; ${op.outbox.length} effects owed in the outbox; ${op.since_snapshot} journal entries after the snapshot${op.snapshot !== null ? ` taken after step ${op.snapshot}` : ""}${op.next_deadline !== null ? `; next deadline at ${fmt(op.next_deadline)}` : ""}`;
-  card.append(meta);
-
   const badges = el("div", "badges");
   const own = link(op.number);
   if (request?.key_by === op.number) badges.append(el("span", "badge sign", "published the key"));
@@ -1276,53 +1401,68 @@ function operatorCard(op, selected) {
   return card;
 }
 
-// ---- What is in flight --------------------------------------------------------------------
+// ---- The delivery queue -------------------------------------------------------------------
 
-const FLIGHT_ICON = {
-  chain: "◆",
-  gossip: "✉",
-  job: "■",
-  signature: "✎",
-  blobs: "⇣",
-  ciphertext: "⇣",
-  eligibility: "◇",
-  tx: "▣",
-  tick: "⏱",
-  caught_up: "◎",
-  setting: "⚙",
-};
+function flightRoute(flight) {
+  const scope = flight.e3 == null ? "" : ` · E3 ${flight.e3}`;
+  const note = flight.unavailable ? ` · ${flight.unavailable}` : "";
+  return `${flight.source} → ${operatorName(flight.lane)}${scope}${note}`;
+}
 
-function flightText(flight) {
-  return `${FLIGHT_ICON[flight.kind] ?? "·"} ${flight.words}`;
+function nextDelivery(flight) {
+  const note = flight.unavailable ? ` · ${flight.unavailable}` : "";
+  return `${deliveryName(flight)} → ${operatorName(flight.lane)} at ${fmt(flight.due)} s${note}`;
+}
+
+function showFlight(id) {
+  const index = store.flights.findIndex((f) => f.id === id);
+  if (index < 0) return;
+  view.selectedFlight = id;
+  view.queueLimit = Math.max(view.queueLimit, index + 1);
+  showTab("flight");
+  $("panel").querySelector(".action-bar").focus({ preventScroll: true });
+  $("panel").scrollTop = 0;
+  renderBand(false);
+  drawPending();
 }
 
 function renderBand(animate) {
   const band = $("band");
   band.style.width = `${view.width}px`;
-  const corner = el("div", "corner");
-  corner.append(el("div", "eyebrow", "in flight"), el("div", null, fmt(store.flights.length)));
+  const corner = el("button", "corner queue-link");
+  corner.type = "button";
+  corner.title = "Open all scheduled deliveries in order";
+  corner.append(el("span", "eyebrow", "Queue"), el("b", null, fmt(store.flights.length)));
+  corner.addEventListener("click", () => {
+    view.sections.add("queue-list");
+    showTab("flight");
+  });
   const lanes = [0, ...view.order];
   const next = store.flights[0]?.id;
   const cells = lanes.map((lane) => {
     const cell = el("div", "band-cell");
     const flights = store.flights.filter((flight) => flight.lane === lane);
-    for (const flight of flights.slice(0, 5)) {
+    for (const flight of flights.slice(0, 2)) {
       const chip = el("button", `chip ${flight.kind}`);
       chip.type = "button";
       if (flight.id === next) chip.classList.add("next");
       if (flight.id === view.selectedFlight) chip.classList.add("selected");
       if (animate && !view.seenFlights.has(flight.id)) chip.classList.add("arrived");
-      chip.append(el("span", "what", flightText(flight)), el("span", "due", fmt(flight.due)));
-      chip.title = `${flight.words} → ${operatorName(lane)}\n${flight.name}: ${flight.detail}\nsent at ${flight.sent}, due at ${flight.due}${flight.id === next ? " (next)" : ""}`;
-      chip.addEventListener("click", (event) => flightMenu(flight.id, event.currentTarget));
+      if (flight.id === next) chip.append(el("b", "next-badge", "Next"));
+      chip.append(el("span", "what", deliveryName(flight)), el("span", "due", `${fmt(flight.due)} s`));
+      chip.title = `${flight.words}\n${flightRoute(flight)}\nDue at ${fmt(flight.due)} s. Open in the delivery queue.`;
+      chip.addEventListener("click", () => showFlight(flight.id));
       chip.addEventListener("mouseenter", () => hoverFlight(flight, true));
       chip.addEventListener("mouseleave", () => hoverFlight(flight, false));
       cell.append(chip);
     }
-    if (flights.length > 5) {
-      const more = el("button", "more", `+${flights.length - 5} more`);
+    if (flights.length > 2) {
+      const more = el("button", "more", `+${flights.length - 2} queued`);
       more.type = "button";
-      more.addEventListener("click", () => showTab("flight"));
+      more.addEventListener("click", () => {
+        view.sections.add("queue-list");
+        showFlight(flights[2].id);
+      });
       cell.append(more);
     }
     return cell;
@@ -1333,13 +1473,13 @@ function renderBand(animate) {
 
 function hoverFlight(flight, on) {
   for (const wire of $("wires").querySelectorAll(`.pending .wire[data-flight="${flight.id}"]`)) {
-    wire.classList.toggle("hot", on || flight.cause === view.selected);
+    wire.classList.toggle("hot", on || Number(wire.dataset.from) === view.selected || flight.id === view.selectedFlight);
   }
   if (flight.cause !== null) view.rowEls.get(flight.cause)?.classList.toggle("related", on);
 }
 
 const ACTION_TEXT = {
-  expedite: "Deliver next",
+  expedite: "Make due now",
   duplicate: "Duplicate",
   drop: "Drop",
   fail: "Fail the fetch",
@@ -1360,6 +1500,7 @@ function flightActions(flight) {
     if (action === "delay") {
       const wrap = el("span", "delay");
       const choose = el("select");
+      choose.setAttribute("aria-label", "Delay duration");
       for (const [secs, text] of DELAYS) {
         const option = el("option", null, text);
         option.value = secs;
@@ -1375,23 +1516,14 @@ function flightActions(flight) {
       actions.append(wrap);
       continue;
     }
-    actions.append(actionButton(ACTION_TEXT[action] ?? action, act(action)));
+    const button = actionButton(ACTION_TEXT[action] ?? action, act(action));
+    button.dataset.flightAction = action;
+    actions.append(button);
   }
   return actions;
 }
 
 // ---- Controls -----------------------------------------------------------------------------
-
-/// The console's icons, drawn in the color of their key's text.
-const ICONS = {
-  step: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 2.5v11L10.5 8z" fill="currentColor"/><rect x="11" y="2.5" width="2.2" height="11" fill="currentColor"/></svg>',
-  play: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2.5v11L13 8z" fill="currentColor"/></svg>',
-  pause: '<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3.5" y="2.5" width="3" height="11" fill="currentColor"/><rect x="9.5" y="2.5" width="3" height="11" fill="currentColor"/></svg>',
-  run: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 3v10L8 8zM8 3v10l6.5-5z" fill="currentColor"/></svg>',
-  restart: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.2 8a4.8 4.8 0 1 0 1.5-3.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M4.4 1.6v3.2h3.2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>',
-  scenarios: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 3.5h8M2 7.5h8M2 11.5h5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M9.5 9.5v5l4.5-2.5z" fill="currentColor"/></svg>',
-  settings: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4h12M2 8h12M2 12h12" stroke="currentColor" stroke-width="1.4"/><circle cx="5" cy="4" r="2" fill="currentColor"/><circle cx="10.5" cy="8" r="2" fill="currentColor"/><circle cx="6.5" cy="12" r="2" fill="currentColor"/></svg>',
-};
 
 /// Enables a control or not. A disabled one says why in its tooltip.
 function able(node, on, why, hint) {
@@ -1399,24 +1531,26 @@ function able(node, on, why, hint) {
   node.title = on ? hint : why;
 }
 
-/// A request is in flight, and its E3 is on chain once it lands.
-function requesting() {
-  return store.flights.some((flight) => flight.kind === "tx" && flight.name === "RequestE3");
+/// The request on its way to the chain, or the first one due if no E3 is named.
+function queuedRequest(e3 = null) {
+  return store.flights.find((f) => f.kind === "tx" && f.name === "RequestE3" && (e3 === null || f.e3 === e3));
+}
+
+function runTarget() {
+  return view.awaiting ?? view.focus ?? queuedRequest()?.e3 ?? null;
 }
 
 /// Why a "Run to" entry has nothing to run to, or `null` when it has.
-function unreachable(spec, idle) {
-  if (idle) return "Nothing is in flight.";
+function unreachable(spec, e3) {
   const [kind, value] = spec.split(":");
-  const request = focusRequest();
-  if (kind === "stage" || kind === "ended") {
-    if (!request) return requesting() ? null : "No E3 yet.";
-    if (kind === "ended") {
-      return request.ended ? `Every node has let E3 ${request.e3} go.` : null;
-    }
-    if (new Map(request.stages).has(value)) return `E3 ${request.e3} is past it.`;
-    if (["Complete", "Failed"].includes(request.stage)) return `E3 ${request.e3} is over.`;
-  }
+  if (!["fact", "stage", "ended"].includes(kind)) return null;
+  if (e3 === null) return "No E3 yet.";
+  const request = store.chain.find((r) => r.e3 === e3);
+  if (!request) return queuedRequest(e3) ? null : `E3 ${e3} is not queued or on chain.`;
+  if (kind === "fact") return request.can_log_fact === false ? `E3 ${e3} has no further chain fact.` : null;
+  if (kind === "ended") return request.ended ? `Every node has let E3 ${e3} go.` : null;
+  if (new Map(request.stages).has(value)) return `E3 ${e3} is past it.`;
+  if (["Complete", "Failed"].includes(request.stage)) return `E3 ${e3} is over.`;
   return null;
 }
 
@@ -1427,92 +1561,42 @@ function renderControls() {
     view.playing = false;
   }
 
-  $("now").textContent = fmt(store.now);
-  const first = store.flights[0];
-  const next = $("next");
-  if (!waiting) {
-    // The screen is narrow: what and where, and when; the band and the tooltip say who sent it.
-    next.textContent = first
-      ? `${flightText(first)} → ${operatorName(first.lane)} at ${fmt(first.due)}`
-      : "nothing in flight";
-  }
-  next.title = first ? `Step delivers ${first.words} to ${operatorName(first.lane)} at ${fmt(first.due)} s (${first.name}).` : "";
-  $("pending").textContent = idle ? "" : `${fmt(store.flights.length)} in flight`;
-
-  const why = idle ? "Nothing is in flight: nothing to deliver." : "Working…";
-  able(
-    $("step"),
-    !idle && !view.playing && !waiting,
-    view.playing ? "Playing: pause first." : why,
-    "Deliver the next thing in flight (→ or N)",
-  );
+  $("deliver").setAttribute("aria-busy", String(waiting));
+  const unavailable = waiting ? "Working…" : idle ? "The delivery queue is empty." : null;
+  const manual = view.playing ? "Playing: pause first." : unavailable;
+  able($("step"), !manual, manual, "Deliver the first item in the queue (→ or N)");
   able(
     $("play"),
-    view.playing || (!idle && !waiting),
-    why,
+    view.playing || !unavailable,
+    unavailable,
     view.playing ? "Pause (space)" : "Deliver one thing after another (space)",
   );
   $("play").setAttribute("aria-pressed", String(view.playing));
-  $("play").querySelector(".key-icon").innerHTML = ICONS[view.playing ? "pause" : "play"];
-  $("play-label").textContent = view.playing ? "Pause" : "Play";
+  $("play").textContent = view.playing ? "Pause" : "Play";
+  const e3 = runTarget();
+  const reason = manual ?? unreachable("ended", e3);
   able(
-    $("run-button"),
-    !idle && !view.playing && !waiting,
-    view.playing ? "Playing: pause first." : why,
-    "Deliver everything until the focused E3 gets somewhere",
+    $("run-e3"),
+    !reason,
+    reason,
+    `Run E3 ${e3} until every node has let it go, then show its result`,
   );
+  $("run-menu").querySelector(".menu-note").textContent = e3 === null
+    ? "No E3 to run to a milestone."
+    : `Deliver until E3 ${e3}…`;
   for (const item of $("run-menu").querySelectorAll("[data-run]")) {
-    const reason = unreachable(item.dataset.run, idle);
-    item.disabled = reason !== null;
-    item.title = reason ?? "";
+    const reason = manual ?? unreachable(item.dataset.run, e3);
+    able(item, !reason, reason, "");
   }
-  $("follow").setAttribute("aria-pressed", String(prefs.view.track));
-  $("follow").title = prefs.view.track
-    ? "On: the board scrolls to each delivery, and its node's card flashes (F)"
-    : "Off: the board stays where you put it (F)";
-  $("speed").value = String(view.speed);
+  if ($("follow")) $("follow").checked = prefs.view.track;
   able(
     $("restart"),
     !waiting,
     "Working…",
-    "Run this world again from time 0: the same operators, seed and first E3, with the network and timing as they are now",
+    $("restart").classList.contains("armed")
+      ? "Click again to start over: the world you have is lost"
+      : "Start again from time 0 with the same operators, seed and first E3, and the current network and timing",
   );
-
-  const focus = $("focus");
-  const options = store.chain.map((request) => {
-    const option = el("option", null, `E3 ${request.e3} · ${request.size}`);
-    option.value = request.e3;
-    return option;
-  });
-  focus.replaceChildren(...options);
-  if (view.focus !== null) focus.value = view.focus;
-  able(
-    focus,
-    store.chain.length > 1,
-    store.chain.length ? "The only E3 so far: request another with + E3 in the chain's lane" : "No E3 yet",
-    "The E3 the phase, the lane order and the cards follow",
-  );
-  renderStrip();
-}
-
-/// The focused E3's phase in the console: its track, and the phase it is in. A click opens its
-/// timeline in the inspector.
-function renderStrip() {
-  const strip = $("strip");
-  const request = focusRequest();
-  if (!request) {
-    strip.replaceChildren(trackBar(PHASE_NAMES, { off: true }), el("span", null, "no E3 yet"));
-    able(strip, false, "No E3 yet", "");
-    return;
-  }
-  const { failed, label } = phaseOf(request);
-  strip.replaceChildren(stageBar(request), el("b", failed ? "failed" : null, label));
-  const { rows, total } = phaseRows(request);
-  const lines = [...rows, total].map((row) => {
-    const detail = row.detail.length ? ` (${row.detail.join(", ")})` : "";
-    return `${row.name}: ${row.took ?? "not yet"}${detail}`;
-  });
-  able(strip, true, "", `E3 ${request.e3} on chain\n${lines.join("\n")}\n\nClick for its timeline`);
 }
 
 function stopPlaying() {
@@ -1541,8 +1625,15 @@ async function play() {
 async function step() {
   if (store.next === null || view.playing || blocked()) return null;
   const reply = await send({ op: "step", count: 1 }, { animate: true });
-  const last = store.events.findLast(visible);
-  if (reply?.ok && last && view.tab === "step" && view.selected !== null) select(last.id);
+  const item = reply?.stepped;
+  if (!item) return reply;
+  const id = store.consumer.get(item.id);
+  if (id !== undefined && view.tab === "step") {
+    select(id);
+    if (prefs.view.track) bringIntoView(id);
+  } else if (id === undefined && item.unavailable) {
+    toast(`${nextDelivery(item)}. No entry was journaled.`);
+  }
   return reply;
 }
 
@@ -1567,13 +1658,14 @@ async function startOver() {
   const key = $("restart");
   if (store.now > 1 && !key.classList.contains("armed")) {
     key.classList.add("armed");
-    $("restart-label").textContent = "Sure?";
-    key.title = "Click again to start over: the world you have is lost";
+    key.textContent = "Confirm start over";
+    renderControls();
     clearTimeout(view.disarm);
     view.disarm = setTimeout(disarm, 3000);
     return;
   }
   disarm();
+  closeMenu();
   stopPlaying();
   const reply = await send({
     op: "reset",
@@ -1585,13 +1677,12 @@ async function startOver() {
 function disarm() {
   clearTimeout(view.disarm);
   $("restart").classList.remove("armed");
-  $("restart-label").textContent = "Start over";
+  $("restart").textContent = "Start over";
   renderControls();
 }
 
-async function runTo(spec) {
+async function runTo(spec, e3 = runTarget()) {
   const [kind, value] = spec.split(":");
-  const e3 = view.focus ?? 1;
   const until = {
     fact: { kind: "fact", e3 },
     stage: { kind: "stage", e3, stage: value },
@@ -1610,16 +1701,33 @@ async function runTo(spec) {
       !reached,
     );
   }
+  return reply;
 }
 
 // ---- Menus and popovers -------------------------------------------------------------------
 
-function closeMenus(except) {
-  for (const panel of document.querySelectorAll(".menu-panel")) {
-    if (panel.id === except) continue;
-    panel.hidden = true;
-    document.querySelector(`[data-menu="${panel.id}"]`)?.setAttribute("aria-expanded", "false");
-  }
+function closeMenu() {
+  $("menu").hidePopover();
+}
+
+/// Tab stays in the dialog, and the board and tour do not act on its keystrokes.
+function setUpDialog(dialog, first, last, close) {
+  last.addEventListener("click", close);
+  dialog.addEventListener("click", (event) => {
+    if (event.target === dialog) close();
+  });
+  dialog.addEventListener("cancel", (event) => {
+    event.preventDefault();
+    close();
+  });
+  dialog.addEventListener("keydown", (event) => {
+    event.stopPropagation();
+    if (event.key !== "Tab" || event.ctrlKey || event.metaKey || event.altKey) return;
+    if (event.target === (event.shiftKey ? first : last)) {
+      event.preventDefault();
+      (event.shiftKey ? last : first).focus();
+    }
+  });
 }
 
 /// A tablist's arrow keys, Home and End move along its tabs that can be chosen, and choose the one
@@ -1661,6 +1769,7 @@ function openPopover(anchor, children, wide = false) {
   const pop = $("popover");
   pop.replaceChildren(...children.filter(Boolean));
   pop.classList.toggle("wide", wide);
+  pop.style.maxHeight = "";
   pop.hidden = false;
   const box = anchor instanceof Element ? anchor.getBoundingClientRect() : anchor;
   const width = pop.offsetWidth;
@@ -1670,6 +1779,7 @@ function openPopover(anchor, children, wide = false) {
   if (top + height > window.innerHeight - 12) top = Math.max(12, box.top - height - 6);
   pop.style.left = `${Math.max(12, left)}px`;
   pop.style.top = `${top}px`;
+  pop.style.maxHeight = `${window.innerHeight - top - 12}px`;
 }
 
 function actionButton(text, handler) {
@@ -1697,7 +1807,7 @@ function setLink(number, change) {
 function operatorMenu(number, anchor) {
   const op = store.operators.find((o) => o.number === number);
   if (!op) return;
-  closeMenus();
+  closeMenu();
   const own = link(number);
   const process = el("div", "actions");
   if (op.up) {
@@ -1765,23 +1875,19 @@ function operatorMenu(number, anchor) {
     anchor,
     [
       el("h4", null, `op ${number} · ${op.short}`),
-      p(
-        `${op.steps} steps journaled; snapshot ${op.snapshot !== null ? `after step ${op.snapshot}` : "not taken yet"}, ${op.since_snapshot} entries after it.`,
-        "muted",
-      ),
-      el("span", "eyebrow group-title", "Its process"),
-      process,
-      el("span", "eyebrow group-title", "What it does"),
-      protocol,
-      el("span", "eyebrow group-title", "Its chain access"),
-      chain,
-      el("span", "eyebrow group-title", "Its network"),
-      network,
-      el("span", "eyebrow group-title", "In the registry, from the next request"),
-      registry,
-      el("span", "eyebrow group-title", `Work still owed (${op.outbox.length})`),
-      outboxList(op.outbox),
-      line(book(BOOK.crash), " ", book(BOOK.draining)),
+      section("operator-work", "Journal & outbox", `step ${op.steps}`, [
+        p(`Snapshot ${op.snapshot !== null ? `after step ${op.snapshot}` : "not taken yet"}; ${op.since_snapshot} entries since snapshot or start.`),
+        p(op.next_deadline !== null ? `Next wake-up: ${fmt(op.next_deadline)} s.` : "No wake-up scheduled."),
+        el("b", null, `Work still owed (${op.outbox.length})`), outboxList(op.outbox),
+      ]),
+      section("operator-controls", "Faults & settings", null, [
+        el("span", "eyebrow group-title", "Its process"), process,
+        el("span", "eyebrow group-title", "What it does"), protocol,
+        el("span", "eyebrow group-title", "Its chain access"), chain,
+        el("span", "eyebrow group-title", "Its network"), network,
+        el("span", "eyebrow group-title", "In the registry, from the next request"), registry,
+        line(book(BOOK.crash), " ", book(BOOK.draining)),
+      ]),
     ],
     true,
   );
@@ -1796,40 +1902,13 @@ async function fault(command, type) {
   return reply;
 }
 
-function flightMenu(id, anchor) {
-  const flight = store.flights.find((f) => f.id === id);
-  if (!flight) return;
-  closeMenus();
-  // Redrawing the band replaces the chip: keep where it was.
-  const box = anchor.getBoundingClientRect();
-  view.selectedFlight = id;
-  renderBand(false);
-  drawPending();
-  const cause = store.byId.get(flight.cause);
-  const children = [
-    el("h4", null, `${flight.words} → ${operatorName(flight.lane)}`),
-    p(`Sent at ${fmt(flight.sent)}, due at ${fmt(flight.due)}.`),
-  ];
-  if (cause) {
-    children.push(line("Sent by ", goto(cause.id, `${operatorName(cause.lane)}'s row`)));
-  }
-  if (flight.actions.length) children.push(flightActions(flight));
-  else if (flight.kind === "chain") {
-    children.push(
-      p("The reader reads the chain's log in order; change the operator's lag instead.", "muted"),
-    );
-  } else if (flight.kind === "signature") {
-    children.push(p("The operator key answers at once.", "muted"));
-  }
-  openPopover(box, children);
-}
-
 // ---- Requests, worlds and scenarios -------------------------------------------------------
 
 async function requestE3() {
   const reply = await send({ op: "request", terms: structuredClone(prefs.terms) });
   if (!reply?.ok) return;
   view.awaiting = reply.requested;
+  renderControls();
   toast(
     `E3 ${reply.requested} is requested. Its call lands in a second, and the page follows it from then on.`,
   );
@@ -1912,7 +1991,11 @@ const SCENARIOS = [
     title: "A quiet E3",
     text: "Four operators, a Minimum committee, nothing goes wrong. Step from the request to the plaintext.",
     watch: [
+      watchFor("Op 4 reads the committee seed and submits its ticket.", BOOK.trace,
+        (e) => e.lane === 4 && e.input?.name === "SeedReady" && asked("submit", "SubmitTicket")(e)),
       watchFor("The chain chooses the committee.", BOOK.finalize, logged("CommitteeFinalized")),
+      watchFor("Party 0 gets its dealer proofs back in one SharesMade result.", BOOK.trace,
+        (e) => e.lane === party(0) && e.input?.name === "SharesMade" && asked("sign", "DealerProofs")(e)),
       watchFor("A dealer sends encrypted shares to its peers.", BOOK.shares, asked("gossip", "Shares")),
       watchFor("A member accepts the roster of dealers whose shares count.", BOOK.roster, asked("note", "RosterAccepted")),
       watchFor("The chain accepts the committee key.", BOOK.committeeKey, logged("KeyPublished")),
@@ -2169,7 +2252,7 @@ function renderScenarios() {
     button.type = "button";
     button.append(scenario.title, el("small", null, scenario.text));
     button.addEventListener("click", async () => {
-      closeMenus();
+      closeMenu();
       const message = await runScenario(scenario);
       if (message) toast(message);
     });
@@ -2203,20 +2286,19 @@ async function openLinkedScenario() {
   const scenario = SCENARIOS.find((candidate) => candidate.id === id);
   if (!scenario) return toast(`The playground has no scenario "${id}".`, true);
   if (tourActive()) endTour();
-  $("invite").hidden = true;
-  closeMenus();
+  closeMenu();
   const message = await runScenario(scenario);
   if (message) toast(message);
 }
 
-/// Follows another E3: its lanes, its stage, its cards and its panel.
+/// Follows another E3 on the board, lane cards and inspector.
 function focusOn(e3) {
   view.focus = e3;
+  view.awaiting = null;
   layout();
   renderRows();
   renderHeads();
   renderBand(false);
-  // The strip, and Run to, whose targets are the focused E3's.
   renderControls();
   view.panelKey = null;
   renderPanel();
@@ -2224,76 +2306,50 @@ function focusOn(e3) {
 
 // ---- Wiring the page ----------------------------------------------------------------------
 
-function setTheme(theme) {
-  document.documentElement.dataset.theme = theme;
-  try {
-    localStorage.setItem("explorer-theme", theme);
-  } catch {}
-  for (const button of $("theme").querySelectorAll("button")) {
-    button.setAttribute("aria-pressed", String(button.value === theme));
-  }
-}
-
 function help(open) {
-  $("help").hidden = !open;
-  $("help-button").setAttribute("aria-expanded", String(open));
+  const dialog = $("help");
+  if (dialog.open === open) return;
+  if (open) {
+    closeMenu();
+    dialog.showModal();
+    $("help-tour").focus();
+  } else {
+    dialog.close();
+    $("menu-button").focus();
+  }
 }
 
 function setUp() {
-  setTheme(document.documentElement.dataset.theme);
-  $("theme").addEventListener("click", (event) => {
-    if (event.target.value) setTheme(event.target.value);
-  });
-  for (const node of document.querySelectorAll("[data-icon]")) {
-    node.innerHTML = ICONS[node.dataset.icon];
-  }
   $("step").addEventListener("click", step);
   $("play").addEventListener("click", play);
-  $("restart").addEventListener("click", startOver);
-  $("follow").addEventListener("click", toggleFollow);
-  view.speed = prefs.view.speed ?? 2;
-  $("speed").addEventListener("change", (event) => {
-    view.speed = Number(event.target.value);
-    prefs.view.speed = view.speed;
-    savePrefs();
+  $("run-e3").addEventListener("click", async () => {
+    const e3 = runTarget();
+    // A replay can start with several requests in flight. Follow the one this click runs.
+    if (queuedRequest(e3)) view.awaiting = e3;
+    const reply = await runTo("ended", e3);
+    if (reply?.ok && reply.ran?.reached && view.focus === e3) showTab("e3");
   });
-  $("strip").addEventListener("click", () => showTab("e3"));
+  $("restart").addEventListener("click", startOver);
+  view.speed = prefs.view.speed ?? 2;
   $("focus").addEventListener("change", (event) => focusOn(Number(event.target.value)));
-  for (const button of document.querySelectorAll("[data-menu]")) {
-    button.addEventListener("click", (event) => {
-      event.stopPropagation();
-      const panel = $(button.dataset.menu);
-      const open = panel.hidden;
-      closeMenus(button.dataset.menu);
-      closePopover();
-      panel.hidden = !open;
-      button.setAttribute("aria-expanded", String(open));
-      // A long menu scrolls instead of running off the window, above its button or below.
-      if (open) {
-        const box = button.getBoundingClientRect();
-        const room = panel.classList.contains("menu-up")
-          ? box.top - 20
-          : window.innerHeight - box.bottom - 20;
-        panel.style.maxHeight = `${room}px`;
-        // And within its width, however near an edge its button is.
-        panel.style.translate = "";
-        const rect = panel.getBoundingClientRect();
-        const shift = Math.max(8 - rect.left, Math.min(0, window.innerWidth - 8 - rect.right));
-        if (shift) panel.style.translate = `${shift}px 0`;
-      }
-    });
-  }
+  // The menu is a viewport popover; place it below however many lines the top bar needs.
+  const menu = $("menu");
+  new ResizeObserver(([entry]) => {
+    menu.style.setProperty("--masthead-height", `${entry.borderBoxSize[0].blockSize}px`);
+  }).observe($("masthead"));
+  menu.addEventListener("beforetoggle", (event) => {
+    if (event.newState !== "closed") return;
+    for (const group of menu.querySelectorAll("details[open]")) group.open = false;
+    if ($("restart").classList.contains("armed")) disarm();
+  });
+  menu.querySelector("a").addEventListener("click", closeMenu);
   for (const button of document.querySelectorAll("[data-run]")) {
     button.addEventListener("click", () => {
-      closeMenus();
+      closeMenu();
       runTo(button.dataset.run);
     });
   }
-  for (const menu of document.querySelectorAll(".menu-panel")) {
-    menu.addEventListener("click", (event) => event.stopPropagation());
-  }
   document.addEventListener("click", (event) => {
-    if (!event.target.closest(".menu")) closeMenus();
     if (!event.target.closest("#popover, .chip, .card-name, #tour")) closePopover();
   });
   $("tabs").addEventListener("click", (event) => {
@@ -2302,10 +2358,7 @@ function setUp() {
   tablistKeys($("tabs"), showTab);
   $("legend").append(...legendList().childNodes);
   $("help-button").addEventListener("click", () => help(true));
-  $("help-close").addEventListener("click", () => help(false));
-  $("help").addEventListener("click", (event) => {
-    if (event.target === $("help")) help(false);
-  });
+  setUpDialog($("help"), $("help-tour"), $("help-close"), () => help(false));
   const board = $("board");
   board.addEventListener("scroll", () => {
     view.follow = board.scrollHeight - board.scrollTop - board.clientHeight < 60;
@@ -2325,17 +2378,14 @@ function setUp() {
     }, 120);
   });
   document.addEventListener("keydown", (event) => {
-    // The share dialog shows one moment of the run: nothing moves behind it.
-    if (!$("share").hidden) return;
+    if ($("menu").matches(":popover-open") || $("help").open || $("share").open) return;
+    if (!$("settings").hidden && event.key === "Escape") return closeSettings();
     if (event.target.closest("input, select, textarea") || event.metaKey || event.ctrlKey) return;
     if (event.altKey || tourActive()) return;
     // A focused button takes space and Enter itself: the shortcut would act twice.
     if ((event.key === " " || event.key === "Enter") && event.target.closest("button, summary")) return;
     if (event.key === "Escape") {
-      closeMenus();
       closePopover();
-      help(false);
-      closeSettings();
       if (view.selected !== null) select(null);
     } else if (event.key === "ArrowRight" || event.key === "n") {
       event.preventDefault();

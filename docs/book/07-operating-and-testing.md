@@ -211,9 +211,9 @@ These are the properties that the simulator checks.
 The [playground](../../playground/README.md) runs the same machine and the same engine for each
 operator, in the browser, with the simulator's mock jobs and its own model of the contracts and the
 network. Where the simulator draws its faults at random, the playground delivers one thing at a
-time, shows what caused it, and lets you choose the faults. Every "See it run" link in this book
-opens one of its scenarios. The **Watch** checklist links an observation to the delivery that
-demonstrates it. In the stalled-writer scenario, for example, the first aggregator's call stays in
+time, shows what caused it, and lets you choose the faults. Open a scenario from **Menu → Scenarios**
+or a "See it run" link in the book. In **Watch**, expand **Scenario checklist** to go from an observation
+to the delivery that demonstrates it. In the stalled-writer scenario, the first aggregator's call stays in
 its outbox; a later chain row shows whose key was accepted. Select either row to see the evidence.
 
 ### What it costs

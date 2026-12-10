@@ -4,7 +4,6 @@
 // to its plaintext. A step points at a part of the page; one waits for the reader to act; the E3
 // part runs the world to each phase before it points at the row where the phase happens.
 
-const SEEN_KEY = "playground-tour-seen";
 /// `started` counts the tours started: a step's command belongs to the one that asked for it.
 const tour = { name: null, steps: [], index: 0, cleanup: null, element: null, started: 0 };
 
@@ -13,9 +12,13 @@ function tourActive() {
 }
 
 /// Finds the latest row that `matches`, selects it, and brings it into view.
-function focusRow(matches) {
+function focusRow(matches, unfold = false) {
   const event = [...store.events].reverse().find((e) => visible(e) && matches(e));
   if (!event) return null;
+  if (unfold && !view.expandedSteps.has(event.id)) {
+    view.expandedSteps.add(event.id);
+    renderRows();
+  }
   select(event.id);
   reveal(event.id, "auto");
   return view.rowEls.get(event.id) ?? null;
@@ -60,30 +63,22 @@ const DASHBOARD_TOUR = [
     ],
   },
   {
-    target: "#clock",
-    title: "The console",
-    text: [
-      "The console at the bottom drives the world. Its screen shows the virtual time, how much is in flight, and what Step delivers next. Its keys come in three groups: Deliver, View and World.",
-      "Time here is virtual. It jumps to whatever is due next, so an hour-long window can pass in one delivery.",
-    ],
-  },
-  {
     target: "#step",
     title: "Deliver one thing",
     text: [
-      "Step delivers the next thing in flight to its node, which applies it as one step of its machine.",
+      "Step delivers the first item in the queue to the chain or to a node. The clock in the board’s Time column jumps to that item's due time, so an hour-long window can pass in one delivery.",
     ],
     wait: waitForStep,
     waiting: "Press Step to go on.",
     // With nothing in flight, Step is greyed out: there is nothing to wait for.
     canWait: () => store.next !== null,
-    idle: "Nothing is in flight now, so Step is greyed out until something is sent.",
+    idle: "The queue is empty, so Step is greyed out until something is scheduled.",
   },
   {
     target: newestRow,
     title: "Read a delivery",
     text: [
-      "The label is the event name from the code. Click the row to read what happened. Click a heading to fold a protocol step or see who read a chain fact.",
+      "Click an event name to see what happened. Open Step details for the input, state and effects. The triangle beside the name unfolds its proofs and effects on the board.",
     ],
   },
   {
@@ -91,7 +86,7 @@ const DASHBOARD_TOUR = [
     title: "One lane per operator",
     text: [
       "The chain is on the left, then one card per operator. Its badge is its place in the focused E3’s committee: P0 is first to aggregate. A dash means the lottery left it out. The dot says whether the node is up.",
-      "The track shows where the node is now, from ticket to decryption. Once the committee is chosen, the lanes follow party order.",
+      "The track shows where the node is now, from ticket to decryption. Operators keep their lanes when the committee is finalized: op 1, op 2, op 3, and so on.",
     ],
   },
   {
@@ -103,9 +98,9 @@ const DASHBOARD_TOUR = [
   },
   {
     target: "#band",
-    title: "What is in flight",
+    title: "The delivery queue",
     text: [
-      "Everything sent but not delivered yet waits here, under the lane it goes to, in the order it will arrive. Click one to deliver it next, delay it, duplicate it or drop it.",
+      "Under each lane are its next deliveries. Next marks the one Step delivers first. Click an item for its route and time; open Delivery details to change it, or All queued deliveries to see the rest.",
     ],
   },
   {
@@ -116,51 +111,35 @@ const DASHBOARD_TOUR = [
     },
     title: "The inspector",
     text: [
-      "Click a row for the story. The card shows what the node held and owed just after that delivery, what changed, and its next wake-up. Open the details for the raw state, the work it asked for and the record it would survive a restart with.",
+      "Step shows the selected event and its outcome. Open Step details for the recorded input, the node’s state at that instant, and links from its effects to later deliveries.",
     ],
   },
   {
     target: () => $("heads").querySelector(".card-name"),
     title: "Faults and settings, per operator",
     text: [
-      "Click an operator's name to crash it, take it down, stall its chain writer, make it deal failing shares, drain it, cut it off from the network, or change its tickets.",
+      "Click an operator's name and open Faults & settings to crash it, cut its network link or change its tickets. Journal & outbox shows its unfinished work.",
     ],
   },
   {
     target: "#deliver",
     title: "Going faster",
     text: [
-      "Play delivers one thing after another, at the speed you pick. Run to delivers everything until a milestone of the focused E3: its committee, its key, its plaintext.",
-      "Follow, on by default, scrolls the board to each delivery and flashes its node's card, however far you have scrolled. Turn it off (F) to stay where you are.",
-      "A key that can do nothing now is greyed out: hover it to see why. Start over, on the right, runs this world again from time 0.",
+      "Play delivers one thing after another. Run E3 takes the focused E3 to its result. To stop at its committee, key or plaintext instead, choose Menu → Run to.",
     ],
   },
   {
-    target: ".focus",
+    target: "#tab-e3",
     title: "The focused E3",
     text: [
-      "View picks the E3 the page follows: selection, key generation, encrypted computation, then decryption. Click the phase for the E3's timeline. Request more E3s with + E3 in the chain's lane.",
+      "The E3 tab shows the current phase or result. Open Phase timeline for the timings. Request another E3 with + E3 in the chain’s lane; when it lands, this tab lets you choose which E3 to follow.",
     ],
   },
   {
-    target: "#scenario-button",
-    title: "Scenarios",
+    target: "#menu-button",
+    title: "The menu",
     text: [
-      "Each scenario starts a new world and opens Watch. Its checklist links each observation to a real delivery and to the section of the book that explains it.",
-    ],
-  },
-  {
-    target: "#settings-button",
-    title: "Settings",
-    text: [
-      "The network (delay, loss, duplicates, each operator's link), how long work and calls take, the terms of new E3s, the world to start, and what the lanes show.",
-    ],
-  },
-  {
-    target: "#share-button",
-    title: "Save or share a run",
-    text: [
-      "Keep this run in this browser, to open it again later, or make a link that rebuilds it in a colleague's playground: the same settings, every change you made, in order, and the same moment, with the row you selected.",
+      "Open Scenarios for a run with a Watch checklist. Save or share keeps the run and its selected row. Settings holds the network, timing and E3 terms; its View tab holds the theme, playback speed and Follow.",
     ],
   },
   {
@@ -210,7 +189,7 @@ const E3_TOUR = [
     target: () => focusRow(isCall("FinalizeCommittee")),
     title: "The committee",
     text: [
-      "After tickets close, the first node in turn asks the contracts to choose the committee. The three best tickets win. The lanes now follow committee order: party 0 first.",
+      "After tickets close, the first node in turn asks the contracts to choose the committee. The three best tickets win. Look for the P0, P1 and P2 badges on those operators’ lanes.",
     ],
     link: BOOK.finalize,
   },
@@ -224,11 +203,11 @@ const E3_TOUR = [
     link: BOOK.keys,
   },
   {
-    before: () => until({ kind: "step", input: "SharesChecked" }),
-    target: () => focusRow(isStep("SharesChecked")),
+    before: () => until({ kind: "step", input: "SharesMade", source: "job" }),
+    target: () => focusRow(isStep("SharesMade", "job"), true),
     title: "DKG 2 · Shares",
     text: [
-      "Each member deals shares of its secret to every other member, encrypted to their keys, with proofs C1 to C3. Each recipient checks what it was dealt.",
+      "This job returns C1 for the dealer’s share of the public key, C2a and C2b for the shares it computed, and a C3a or C3b for each encrypted row. Follow the branches into one Sign request. Its answer sends a separate Shares message to each recipient.",
     ],
     link: BOOK.shares,
   },
@@ -294,12 +273,11 @@ const E3_TOUR = [
 ];
 
 function startTour(name) {
-  closeMenus();
+  closeMenu();
   closePopover();
   help(false);
   closeSettings();
   stopPlaying();
-  $("invite").hidden = true;
   tour.cleanup?.();
   tour.started += 1;
   tour.name = name;
@@ -307,6 +285,7 @@ function startTour(name) {
   tour.index = 0;
   $("tour").hidden = false;
   showTourStep();
+  $("tour-next").focus();
 }
 
 function endTour() {
@@ -314,10 +293,9 @@ function endTour() {
   tour.cleanup = null;
   tour.name = null;
   tour.element = null;
+  const hadFocus = $("tour").contains(document.activeElement);
   $("tour").hidden = true;
-  try {
-    localStorage.setItem(SEEN_KEY, "1");
-  } catch {}
+  if (hadFocus) $("menu-button").focus();
 }
 
 async function showTourStep() {
@@ -377,7 +355,7 @@ function resolveTarget(target) {
 }
 
 /// A step whose commands the world refused: the tour stays, says so, and offers to try again.
-function stuckTourStep(why = "The world did not get there: the message below says why.") {
+function stuckTourStep(why = "The world did not get there: the message under the top bar says why.") {
   $("tour-text").replaceChildren(p(`${why} Try again, or end the tour.`, "waiting"));
   $("tour-next").textContent = "Try again";
   $("tour-next").disabled = false;
@@ -452,7 +430,6 @@ function place(target) {
 }
 
 function setUpTour() {
-  $("tour-button").addEventListener("click", () => startTour("dashboard"));
   $("help-tour").addEventListener("click", () => startTour("dashboard"));
   $("tour-next").addEventListener("click", nextTourStep);
   $("tour-back").addEventListener("click", () => {
@@ -470,16 +447,4 @@ function setUpTour() {
   window.addEventListener("resize", () => {
     if (tourActive()) place(tour.element?.isConnected ? tour.element : null);
   });
-  $("invite-yes").addEventListener("click", () => startTour("dashboard"));
-  $("invite-no").addEventListener("click", () => {
-    $("invite").hidden = true;
-    try {
-      localStorage.setItem(SEEN_KEY, "1");
-    } catch {}
-  });
-  let seen = false;
-  try {
-    seen = localStorage.getItem(SEEN_KEY) === "1";
-  } catch {}
-  $("invite").hidden = seen;
 }

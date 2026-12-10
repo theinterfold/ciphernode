@@ -281,7 +281,7 @@ impl E3State {
                     "the chain expelled a roster member before the key was published"
                 }
                 DkgFailure::TooFewValidDecryptionKeys => {
-                    "T or fewer roster members have a valid key share"
+                    "T or fewer roster members have a valid secret key share"
                 }
                 DkgFailure::DeadlinePassed => "the DKG deadline passed",
             };
@@ -387,7 +387,7 @@ impl E3State {
         } else {
             "none: this node is outside the roster"
         };
-        out.add("dkg", "5 · Its key share", key);
+        out.add("dkg", "5 · Its secret key share", key);
         let proofs = dkg.get("decryption_keys");
         let proved = proofs.get("received").addresses();
         let checked = verdicts(proofs.get("checked"));
@@ -404,7 +404,7 @@ impl E3State {
             };
             out.add(
                 "dkg",
-                "5 · The others' proofs of their key shares",
+                "5 · The others' proofs of their secret key shares",
                 sentence(told, "none yet"),
             );
         }
@@ -422,7 +422,7 @@ impl E3State {
         }
         let own_fold = match dkg.get("fold").variant() {
             "Folding" => "its own is being made",
-            "Signing" => "its own is made, and being signed",
+            "Signing" => "its own is made; the operator key is signing the fold attestation",
             "Sent" => "its own is sent",
             _ => "",
         };
@@ -522,7 +522,7 @@ impl E3State {
             false => "usable: it was added up over the roster the chain published",
             true => "none for this roster: it sends no decryption share",
         };
-        out.add("decryption", "Its key share", key);
+        out.add("decryption", "Its secret key share", key);
         let ciphertext = decryption.get("ciphertext");
         let deadline = ciphertext.get("deadline").number().unwrap_or_default();
         let told = match (ciphertext.is_unit(), ciphertext.get("blob").is_unit()) {
@@ -537,7 +537,7 @@ impl E3State {
         out.add("decryption", "The ciphertext", told);
         let own = match decryption.get("own").variant() {
             "Making" => "being made",
-            "Signing" => "made, and being signed",
+            "Signing" => "made; the operator key is signing the decryption share proofs",
             "Sent" => "sent",
             _ => "not made",
         };
@@ -642,7 +642,7 @@ impl E3State {
                 },
                 "Ready" => "its Ready report".to_owned(),
                 "Roster" => "its roster".to_owned(),
-                "DecryptionKey" => "the proofs of its key share".to_owned(),
+                "DecryptionKey" => "the proofs of its secret key share".to_owned(),
                 "Keyshare" => "its share of the public key".to_owned(),
                 "NodeFold" => "its node fold".to_owned(),
                 "DecryptionShares" => "its decryption share".to_owned(),

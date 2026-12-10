@@ -112,16 +112,15 @@ impl Phrases {
     }
 }
 
-/// A member's message of this kind, after its sender's name: "op 3's key share proofs". The code
-/// calls a member's key share its decryption key, and a `Keyshare` message carries something
-/// else: the member's share of the public key.
+/// A member's message after its sender's name. `DecryptionKey` carries proofs of the secret key
+/// share; `Keyshare` carries the member's share of the public key.
 pub fn kind_words(kind: Kind) -> &'static str {
     match kind {
         Kind::EncryptionKey => "encryption key",
         Kind::Shares => "shares",
         Kind::Ready => "Ready report",
         Kind::Roster => "roster",
-        Kind::DecryptionKey => "key share proofs",
+        Kind::DecryptionKey => "secret key share proofs",
         Kind::Keyshare => "share of the public key",
         Kind::NodeFold => "node fold",
         Kind::DecryptionShares => "decryption share",
@@ -276,7 +275,9 @@ pub fn dkg_failure(why: DkgFailure) -> &'static str {
         DkgFailure::TooFewKeys => "too few usable encryption keys at the cutoff",
         DkgFailure::Expelled => "the chain expelled it",
         DkgFailure::RosterMemberExpelled => "the chain expelled a roster member",
-        DkgFailure::TooFewValidDecryptionKeys => "too few roster members have valid key shares",
+        DkgFailure::TooFewValidDecryptionKeys => {
+            "too few roster members have valid secret key shares"
+        }
         DkgFailure::DeadlinePassed => "the key generation deadline passed",
     }
 }
@@ -299,9 +300,9 @@ fn job_doing(result: &WorkResult, names: &Names) -> String {
             }
             DkgWorkResult::SharesMade(_) => "making its shares".into(),
             DkgWorkResult::SharesChecked { dealer, .. } => checking(dealer, "shares"),
-            DkgWorkResult::DecryptionKeyMade(_) => "adding up its key share".into(),
+            DkgWorkResult::DecryptionKeyMade(_) => "adding up its secret key share".into(),
             DkgWorkResult::DecryptionKeyChecked { member, .. } => {
-                checking(member, "key share proofs")
+                checking(member, "secret key share proofs")
             }
             DkgWorkResult::ProofsFolded(_) => "folding its own proofs into one".into(),
             DkgWorkResult::KeyshareChecked { member, .. } => {
@@ -565,14 +566,14 @@ fn phrases<'a>(
                         "started checking the shares from {}",
                     ),
                     DkgWork::MakeDecryptionKey { .. } => {
-                        phrases.fixed("started adding up its key share")
+                        phrases.fixed("started adding up its secret key share")
                     }
                     DkgWork::CheckDecryptionKey { member, .. } => check(
                         &mut phrases,
                         member,
                         Kind::DecryptionKey,
-                        "started checking {}'s key share proofs",
-                        "started checking the key share proofs from {}",
+                        "started checking {}'s secret key share proofs",
+                        "started checking the secret key share proofs from {}",
                     ),
                     DkgWork::FoldProofs { .. } => {
                         phrases.fixed("started folding its own proofs into one")
@@ -625,8 +626,12 @@ fn phrases<'a>(
                 let what = match signing.purpose {
                     Purpose::Dkg(DkgSignature::EncryptionKeyProof) => proofs("its encryption key"),
                     Purpose::Dkg(DkgSignature::DealerProofs) => proofs("its shares"),
-                    Purpose::Dkg(DkgSignature::DecryptionKeyProofs) => proofs("its key share"),
-                    Purpose::Dkg(DkgSignature::FoldAttestation) => "its node fold".to_owned(),
+                    Purpose::Dkg(DkgSignature::DecryptionKeyProofs) => {
+                        proofs("its secret key share")
+                    }
+                    Purpose::Dkg(DkgSignature::FoldAttestation) => {
+                        "its fold attestation".to_owned()
+                    }
                     Purpose::Decryption(_) => proofs("its decryption share"),
                     Purpose::Accusation(_) => "its vote that the proof fails".to_owned(),
                 };

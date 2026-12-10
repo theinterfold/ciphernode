@@ -9,7 +9,7 @@
 
 use crate::{
     settings::Setup,
-    world::{Move, Ran, Recipe, Until, World, MAX_RUN, VERSION},
+    world::{FlightView, Move, Ran, Recipe, Until, World, MAX_RUN, VERSION},
 };
 use serde::{Deserialize, Serialize};
 
@@ -117,6 +117,9 @@ struct Reply<S> {
     ok: bool,
     error: Option<String>,
     ran: Option<Ran>,
+    /// What a single Step took off the queue, even when it produced no journal entry.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stepped: Option<FlightView>,
     /// The E3 a request asked for: on chain once its call lands.
     requested: Option<u64>,
     /// Something the page should say, as when a shared run comes from another playground.
@@ -130,6 +133,7 @@ impl Reply<()> {
             ok: false,
             error: Some(error),
             ran: None,
+            stepped: None,
             requested: None,
             note: None,
             state: None,
@@ -154,6 +158,7 @@ fn command(world: &mut World, body: &[u8]) -> Answer {
             ok: false,
             error: Some("This page showed an earlier run: here is the current one.".into()),
             ran: None,
+            stepped: None,
             requested: None,
             note: None,
             state: Some(world.state(0)),
@@ -162,6 +167,7 @@ fn command(world: &mut World, body: &[u8]) -> Answer {
     }
     let mut since = since(world, Some(envelope.run), Some(envelope.since));
     let mut requested = None;
+    let mut stepped = None;
     let mut note = None;
     let outcome: Result<Option<Ran>, String> = match envelope.command {
         Command::Reset { setup } => setup.check().map(|()| {
@@ -185,7 +191,15 @@ fn command(world: &mut World, body: &[u8]) -> Answer {
         // A command delivers a run's worth at most, however it asks for steps.
         Command::Step { count } | Command::Move(Move::Steps { count }) => {
             let count = count.clamp(1, MAX_RUN);
-            world.make(Move::Steps { count }).map(|made| made.ran)
+            let first = if count == 1 {
+                world.next_flight()
+            } else {
+                None
+            };
+            world.make(Move::Steps { count }).map(|made| {
+                stepped = first;
+                made.ran
+            })
         }
         Command::Run { until } => world.run(&until).map(Some),
         Command::Move(change) => world.make(change).map(|made| {
@@ -204,6 +218,7 @@ fn command(world: &mut World, body: &[u8]) -> Answer {
             ok,
             error,
             ran,
+            stepped,
             requested,
             note,
             state: Some(world.state(since)),
